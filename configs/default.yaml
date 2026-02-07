@@ -1,0 +1,63 @@
+# Default configuration for UAV simulation framework
+
+name: "uav_simulation_default"
+version: "1.0.0"
+description: "Default configuration for UAV waypoint navigation"
+tags: ["default", "waypoint", "mappo"]
+
+# Environment configuration
+environment:
+  type: "waypoint"  # "waypoint" or "safe"
+  num_agents: 3
+  num_waypoints: 5
+  waypoint_radius: 0.5
+  collision_distance: 0.3
+  max_episode_steps: 1000
+  gui: false
+  workspace_bounds: [[-2.0, 2.0], [-2.0, 2.0], [0.5, 2.0]]
+
+# Agent configuration
+agent:
+  type: "mappo"  # "mappo", "random", "heuristic"
+  obs_dim: 20
+  action_dim: 4
+  hidden_dim: 256
+  num_layers: 3
+  lr_actor: 0.0003
+  lr_critic: 0.001
+  gamma: 0.99
+  gae_lambda: 0.95
+  clip_epsilon: 0.2
+  entropy_coef: 0.01
+  value_coef: 0.5
+  buffer_capacity: 10000
+  device: "cpu"  # "cpu" or "cuda"
+
+# Training configuration
+training:
+  num_episodes: 5000
+  save_interval: 100
+  eval_interval: 50
+  max_training_time: null  # No time limit
+  checkpoint_dir: "checkpoints"
+  log_dir: "logs"
+  tensorboard: false
+  wandb: false
+  curriculum: false
+
+# Evaluation configuration
+evaluation:
+  num_episodes: 100
+  render: false
+  save_trajectories: true
+  compute_metrics: true
+  compare_models: false
+
+# Visualization configuration
+visualization:
+  plot_3d: true
+  plot_rewards: true
+  plot_trajectories: true
+  live_visualization: false
+  save_plots: true
+  plot_dir: "plots"

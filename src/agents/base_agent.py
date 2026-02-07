@@ -1,0 +1,215 @@
+"""
+Base agent class for all UAV control algorithms.
+"""
+
+from abc import ABC, abstractmethod
+from typing import Dict, List, Tuple, Any, Optional
+import numpy as np
+import torch
+
+
+class BaseAgent(ABC):
+    """Abstract base class for all agents."""
+    
+    def __init__(
+        self,
+        obs_dim: int,
+        action_dim: int,
+        num_agents: int = 1,
+        device: str = "cpu",
+        **kwargs
+    ):
+        """
+        Initialize base agent.
+        
+        Args:
+            obs_dim: Dimension of observations
+            action_dim: Dimension of actions
+            num_agents: Number of agents
+            device: Device for computation ('cpu' or 'cuda')
+        """
+        self.obs_dim = obs_dim
+        self.action_dim = action_dim
+        self.num_agents = num_agents
+        self.device = device
+        
+        # Training state
+        self.training_mode = True
+        self.step_count = 0
+        
+        # Metrics
+        self.episode_rewards: List[float] = []
+        self.losses: List[float] = []
+        
+    @abstractmethod
+    def select_action(self, observation: np.ndarray) -> np.ndarray:
+        """Select action based on observation."""
+        pass
+    
+    @abstractmethod
+    def update(self, experiences: List[Tuple]) -> Dict[str, float]:
+        """Update agent based on experiences."""
+        pass
+    
+    @abstractmethod
+    def save(self, path: str) -> None:
+        """Save agent state to file."""
+        pass
+    
+    @abstractmethod
+    def load(self, path: str) -> None:
+        """Load agent state from file."""
+        pass
+    
+    def store_transition(
+        self,
+        obs: np.ndarray,
+        action: np.ndarray,
+        reward: float,
+        next_obs: np.ndarray,
+        done: bool,
+        info: Optional[Dict] = None
+    ) -> None:
+        """Store a transition for learning."""
+        # Default implementation - can be overridden
+        pass
+    
+    def set_training_mode(self, training: bool) -> None:
+        """Set training mode."""
+        self.training_mode = training
+    
+    def eval(self) -> None:
+        """Set agent to evaluation mode."""
+        self.set_training_mode(False)
+    
+    def train(self) -> None:
+        """Set agent to training mode."""
+        self.set_training_mode(True)
+    
+    def get_metrics(self) -> Dict[str, float]:
+        """Get agent metrics."""
+        return {
+            "step_count": float(self.step_count),
+            "avg_reward": np.mean(self.episode_rewards) if self.episode_rewards else 0.0,
+            "avg_loss": np.mean(self.losses) if self.losses else 0.0
+        }
+    
+    def reset_metrics(self) -> None:
+        """Reset agent metrics."""
+        self.episode_rewards.clear()
+        self.losses.clear()
+        self.step_count = 0
+    
+    def log_episode_reward(self, reward: float) -> None:
+        """Log episode reward."""
+        self.episode_rewards.append(reward)
+    
+    def log_loss(self, loss: float) -> None:
+        """Log training loss."""
+        self.losses.append(loss)
+    
+    def increment_step(self) -> None:
+        """Increment step counter."""
+        self.step_count += 1
+
+
+class RandomAgent(BaseAgent):
+    """Random agent for baseline testing."""
+    
+    def __init__(self, obs_dim: int, action_dim: int, **kwargs):
+        super().__init__(obs_dim, action_dim, **kwargs)
+        self.action_space_low = -1.0
+        self.action_space_high = 1.0
+    
+    def select_action(self, observation: np.ndarray) -> np.ndarray:
+        """Select random action."""
+        if self.num_agents == 1:
+            return np.random.uniform(
+                self.action_space_low, 
+                self.action_space_high, 
+                self.action_dim
+            )
+        else:
+            return np.random.uniform(
+                self.action_space_low,
+                self.action_space_high,
+                (self.num_agents, self.action_dim)
+            )
+    
+    def update(self, experiences: List[Tuple]) -> Dict[str, float]:
+        """Random agent doesn't learn."""
+        return {"loss": 0.0}
+    
+    def save(self, path: str) -> None:
+        """Random agent has nothing to save."""
+        pass
+    
+    def load(self, path: str) -> None:
+        """Random agent has nothing to load."""
+        pass
+
+
+class HeuristicAgent(BaseAgent):
+    """Simple heuristic agent for waypoint navigation."""
+    
+    def __init__(self, obs_dim: int, action_dim: int, **kwargs):
+        super().__init__(obs_dim, action_dim, **kwargs)
+        self.gain_p = 1.0  # Proportional gain
+        self.gain_d = 0.1  # Derivative gain
+        self.prev_error = None
+    
+    def select_action(self, observation: np.ndarray) -> np.ndarray:
+        """Select action using simple PD controller."""
+        if self.num_agents == 1:
+            return self._compute_action(observation)
+        else:
+            actions = []
+            for i in range(self.num_agents):
+                action = self._compute_action(observation[i])
+                actions.append(action)
+            return np.array(actions)
+    
+    def _compute_action(self, obs: np.ndarray) -> np.ndarray:
+        """Compute action for single agent using PD control."""
+        # Extract position and target waypoint from observation
+        # Assuming observation structure: [pos(3), vel(3), quat(4), ang_vel(3), target_waypoint(3), distance(1), ...]
+        pos = obs[:3]
+        target_waypoint = obs[12:15]  # Target waypoint starts after base obs (12 elements)
+        
+        # Compute error
+        error = target_waypoint - pos
+        
+        # PD control
+        if self.prev_error is not None:
+            derivative = error - self.prev_error
+            action = self.gain_p * error + self.gain_d * derivative
+        else:
+            action = self.gain_p * error
+        
+        self.prev_error = error.copy()
+        
+        # Clip action to reasonable bounds
+        action = np.clip(action, -1.0, 1.0)
+        
+        return action
+    
+    def update(self, experiences: List[Tuple]) -> Dict[str, float]:
+        """Heuristic agent doesn't learn."""
+        return {"loss": 0.0}
+    
+    def save(self, path: str) -> None:
+        """Heuristic agent has minimal state to save."""
+        state = {
+            "gain_p": self.gain_p,
+            "gain_d": self.gain_d
+        }
+        np.save(path, state)
+    
+    def load(self, path: str) -> None:
+        """Load heuristic agent parameters."""
+        try:
+            state = np.load(path, allow_pickle=True).item()
+            self.gain_p = state.get("gain_p", 1.0)
+            self.gain_d = state.get("gain_d", 0.1)
+        except:
+            pass  # Use defaults if loading fails
