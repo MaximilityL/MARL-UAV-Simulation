@@ -125,7 +125,7 @@ class WaypointEnvironment(BaseEnvironment):
     def _get_obs(self) -> Tuple[np.ndarray, Dict]:
         """Get current observations for all agents."""
         # Get base observations from PyBullet
-        base_obs, _ = self.pybullet_env._getObs()
+        base_obs = self.pybullet_env._computeObs()
         
         # Enhanced observations with waypoint information
         enhanced_obs = []
@@ -162,7 +162,7 @@ class WaypointEnvironment(BaseEnvironment):
         
         for agent_id in range(self.num_agents):
             # Get current position
-            base_obs, _ = self.pybullet_env._getObs()
+            base_obs = self.pybullet_env._computeObs()
             agent_pos = base_obs[agent_id][:3] if len(base_obs.shape) > 1 else base_obs[:3]
             
             # Current target waypoint
@@ -246,6 +246,7 @@ class WaypointEnvironment(BaseEnvironment):
         
         # Store trajectory
         for agent_id in range(self.num_agents):
+            base_obs = self.pybullet_env._computeObs()
             agent_pos = base_obs[agent_id][:3] if len(base_obs.shape) > 1 else base_obs[:3]
             self.trajectory_history[agent_id].append(agent_pos.copy())
         
