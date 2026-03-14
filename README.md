@@ -1,270 +1,93 @@
 # Multi-Agent UAV Waypoint Navigation
 
-Version: `2.1.1`
+Version: `2.2.0`
 
-This repository contains a runnable cooperative multi-agent UAV waypoint navigation project built on `gym-pybullet-drones`, with MAPPO training, evaluation, visualization, demos, and saved reusable analysis artifacts.
+This repository contains a runnable cooperative UAV waypoint-navigation project built on `gym-pybullet-drones` and PyTorch. The main workflow covers environment simulation, MAPPO training, deterministic evaluation, artifact export, and offline visualization.
 
-## Repository Status
-
-The repository now has a clean end-to-end execution path:
-
-- `python scripts/smoke_test.py`
-- `python scripts/demo_waypoints.py --gui`
-- `python scripts/train.py --config configs/default.yaml`
-- `python scripts/evaluate.py --config configs/default.yaml --model checkpoints/best_model.pth`
-- `python scripts/visualize_trajectories.py --trajectory results/trajectories/eval_best_episode.npz`
-- `python scripts/demo_policy.py --config configs/default.yaml --model checkpoints/best_model.pth --gui`
-
-If you need a concise project summary, describe it as:
-
-- a multi-agent UAV waypoint navigation project
-- using PyBullet-based drone simulation
-- with a MAPPO learning architecture
-- plus supporting modules for evaluation, logging, and visualization
-
-## What The Project Models
-
-The task is cooperative waypoint navigation for multiple UAVs. Each drone must move through a sequence of waypoints inside a bounded 3D workspace while avoiding close inter-agent encounters and minimizing inefficient motion.
-
-At a high level, the system has two layers:
-
-- Simulation layer: UAV dynamics and stepping are handled through `gym-pybullet-drones` and PyBullet.
-- Learning layer: policies and value functions are implemented in PyTorch through a MAPPO-style centralized-training, decentralized-execution setup.
-
-## Core Components
-
-### 1. Waypoint Environment
-
-Main file: `src/environments/waypoint_env.py`
-
-The environment extends `MultiHoverAviary` from `gym-pybullet-drones` and adds waypoint navigation logic:
-
-- random waypoint generation inside configurable workspace bounds
-- per-agent waypoint tracking
-- reward shaping for progress, completion, efficiency, and collision avoidance
-- trajectory logging for later visualization
-
-The default environment parameters are defined in `configs/default.yaml`:
-
-- `num_agents: 3`
-- `num_waypoints: 5`
-- `waypoint_radius: 0.5`
-- `collision_distance: 0.3`
-- `max_episode_steps: 1000`
-
-### 2. Observation Design
-
-Each agent observation conceptually combines:
-
-- base drone state from the PyBullet aviary
-- current target waypoint coordinates
-- distance to the current target waypoint
-- waypoint visitation status
-
-The implementation is designed so that each UAV receives local information suitable for decentralized action selection.
-
-### 3. Action Design
-
-The environment supports `gym-pybullet-drones` action modes. The waypoint environment defaults to:
-
-- `ActionType.VEL`
-
-The included waypoint demos use velocity-direction commands with a normalized speed term. Other action modes are available through the underlying aviary abstraction.
-
-### 4. Reward Design
-
-In the current implementation, each agent reward is composed of:
-
-- positive reward for reaching a waypoint
-- dense progress reward based on distance to the current waypoint
-- collision penalty when drones come within the collision threshold
-- efficiency penalty proportional to action magnitude
-- constant time penalty per step
-
-The current reward weights in `WaypointEnvironment` are:
-
-- waypoint reward: `+10.0`
-- progress reward: `+5.0 * clip(previous_distance - current_distance, -1, 1)`
-- collision penalty: `-50.0`
-- efficiency penalty: `-0.02 * ||action||`
-- time penalty: `-0.01`
-
-This can be summarized qualitatively as:
-
-```text
-reward = waypoint_completion_bonus
-       + progress_term
-       - collision_penalty
-       - control_effort_penalty
-       - time_penalty
-```
-
-## Learning Architecture
-
-Main files:
-
-- `src/agents/mappo/mappo_agent.py`
-- `src/agents/mappo/actor_critic.py`
-- `src/agents/mappo/replay_buffer.py`
-
-The learning side follows a MAPPO-style design:
-
-- decentralized actors operate on per-agent observations
-- a centralized critic uses combined multi-agent information
-- PPO-style clipped updates are used for policy optimization
-- GAE is used for advantage estimation
-- transitions are stored in a replay-style buffer for batch updates
-
-This makes the repository suitable for discussing:
-
-- multi-agent reinforcement learning
-- centralized training with decentralized execution
-- reward shaping in robotics tasks
-- waypoint navigation under collision constraints
-
-## Optional Safety Layer
-
-Main file: `src/environments/safe_env.py`
-
-The repository also contains a `SafeEnvironment` variant that adds safety-oriented logic and optional integration with `safe-control-gym`, including placeholders for:
-
-- control barrier function filtering
-- model predictive safety control
-- disturbance injection
-- safety-violation tracking
-
-This part is optional and depends on additional packages beyond the basic demo setup.
-
-## Compute Model
-
-This distinction matters:
-
-- PyBullet simulation is CPU-based.
-- PyTorch model training and inference can use a GPU if a compatible PyTorch build is installed.
-
-In the config, the agent device is set through:
-
-```yaml
-agent:
-  device: "auto"  # or "cpu" / "cuda"
-```
-
-Practical note:
-
-- setting `device: "cuda"` only affects the neural network side
-- it does not move the PyBullet simulation itself onto the GPU
-- AMD GPUs use the same `cuda` device string through ROCm-enabled PyTorch
-
-## Installation
-
-The original README install instructions were too optimistic. A safer setup is to use a local virtual environment.
-
-### Recommended Setup
-
-```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip "setuptools<81" wheel
-python -m pip install gymnasium scipy pillow transforms3d pybullet
-python -m pip install --no-deps https://github.com/utiasDSL/gym-pybullet-drones/archive/refs/heads/main.zip
-```
-
-If you want the learning stack as well, install PyTorch separately in the same environment:
-
-```bash
-python -m pip install torch
-```
-
-The repository also includes a broader `requirements.txt`, but `gym-pybullet-drones` may need to be installed from upstream source rather than directly from PyPI, depending on your environment.
-
-### AMD GPU / ROCm Notes
-
-For AMD GPUs, keep `agent.device: "auto"` or set `agent.device: "cuda"`. ROCm-enabled PyTorch still exposes the accelerator through `torch.cuda`.
-
-Use the bundled diagnostic script first:
-
-```bash
-python scripts/check_gpu.py
-```
-
-If it reports `dev_kfd_access=permission-denied`, ROCm cannot open the kernel driver device. The usual fix is:
-
-- add your user to the `render` and `video` groups
-- log out and back in so the new groups become active in your session
-
-If your username is already listed in those groups but the current shell still cannot see the GPU, your login session is stale. A temporary workaround is to launch commands under the `render` group:
-
-```bash
-sg render -c 'python scripts/train.py --config configs/default.yaml'
-sg render -c 'python scripts/evaluate.py --config configs/default.yaml --model checkpoints/best_model.pth'
-sg render -c 'python scripts/demo_policy.py --config configs/default.yaml --model checkpoints/best_model.pth --gui'
-```
-
-## Quick Start
-
-### Runnable Entry Points
-
-If `.venv/` exists, the scripts automatically re-exec into it, so the commands below work directly from the repository root:
-
-```bash
-python scripts/smoke_test.py
-python scripts/demo_waypoints.py --gui
-python scripts/train.py --config configs/default.yaml
-python scripts/evaluate.py --config configs/default.yaml --model checkpoints/best_model.pth
-python scripts/visualize_trajectories.py --trajectory results/trajectories/eval_best_episode.npz
-python scripts/demo_policy.py --config configs/default.yaml --model checkpoints/best_model.pth --gui
-```
-
-## Configuration
-
-The default configuration file is:
+The maintained end-to-end path is:
 
 - `configs/default.yaml`
+- `scripts/train.py`
+- `scripts/evaluate.py`
+- `scripts/demo_waypoints.py`
+- `scripts/demo_policy.py`
+- `scripts/visualize.py`
+- `scripts/visualize_trajectories.py`
+- `src/training/mappo_runner.py`
 
-It is divided into:
+The repo is intentionally clean by default. Training outputs such as `results/`, `checkpoints/`, `logs/`, and temporary stability runs are generated at runtime and are gitignored.
 
-- `environment`
-- `agent`
-- `training`
-- `evaluation`
-- `visualization`
+## What The Project Does
 
-Example:
+The task is cooperative waypoint navigation for multiple quadrotors inside a bounded 3D workspace.
+
+Each agent must:
+
+- move through a sequence of waypoints
+- avoid close inter-agent encounters
+- make forward progress efficiently
+- finish the mission within the episode budget
+
+At a high level:
+
+- PyBullet and `gym-pybullet-drones` handle the physical simulation
+- a waypoint environment adds mission logic, rewards, metrics, and trajectory export
+- a MAPPO-style learner provides decentralized actors with a centralized critic
+
+## Current Defaults
+
+The default experiment in [configs/default.yaml](configs/default.yaml) currently uses:
 
 ```yaml
 environment:
-  type: "waypoint"
   num_agents: 3
   num_waypoints: 5
+  waypoint_radius: 0.5
   collision_distance: 0.3
-  max_episode_steps: 1000
+  max_episode_steps: 1400
+  action_type: "vel"
+  observation_type: "kin"
 
 agent:
-  type: "mappo"
   hidden_dim: 256
   num_layers: 3
   lr_actor: 0.0003
   lr_critic: 0.001
-  gamma: 0.99
-  gae_lambda: 0.95
-  device: "auto"
+  rollout_episodes: 4
+  ppo_epochs: 4
+  action_guidance_train: true
+  action_guidance_eval: true
+  action_guidance_train_strength: 0.8
+  action_guidance_eval_strength: 0.9
+  device: "cpu"
+
+training:
+  num_episodes: 200
+  curriculum: false
+  heuristic_warmstart: false
 ```
 
-## Actual Project Structure
+Two defaults are especially important:
+
+- `curriculum: false` means training uses the same difficulty from episode 1 onward
+- `heuristic_warmstart: false` means there is no imitation pretraining before PPO
+
+## Repository Layout
 
 ```text
 MARL UAV Simulation/
-├── CHANGELOG.md
-├── README.md
-├── VERSION
 ├── configs/
 │   └── default.yaml
-├── miscellaneous/
-│   └── demo_constant_commands.py
 ├── scripts/
-│   ├── train.py
+│   ├── _common.py
+│   ├── check_gpu.py
+│   ├── demo_policy.py
+│   ├── demo_waypoints.py
 │   ├── evaluate.py
-│   └── visualize.py
+│   ├── smoke_test.py
+│   ├── train.py
+│   ├── visualize.py
+│   └── visualize_trajectories.py
 ├── src/
 │   ├── agents/
 │   ├── core/
@@ -273,29 +96,355 @@ MARL UAV Simulation/
 │   ├── training/
 │   ├── utils/
 │   └── visualization/
-└── tests/
+├── CHANGELOG.md
+├── README.md
+├── VERSION
+├── requirements.txt
+└── setup.py
 ```
 
-## Key Files For Understanding The Project
+The main runnable path lives under `scripts/` and `src/training/mappo_runner.py`.
 
-If you are using this repository to understand or extend the project, these are the most informative files:
+The repository also contains broader framework-oriented modules under `src/core/`, `src/training/trainer.py`, `src/training/callbacks.py`, and `src/evaluation/`. Those are useful for extension, but the default scripts do not depend on every generic helper in that layer.
 
-- `src/environments/waypoint_env.py`: task definition, observation logic, reward logic, termination conditions
-- `src/agents/mappo/mappo_agent.py`: MAPPO agent implementation
-- `src/agents/mappo/actor_critic.py`: actor and critic network definitions
-- `src/agents/mappo/replay_buffer.py`: transition storage and GAE preparation
-- `src/core/simulation.py`: episode execution loop
-- `configs/default.yaml`: experiment-level parameters
-- `miscellaneous/demo_constant_commands.py`: simplest runnable example
+## Installation
 
-## Known Limitations
+The safest setup is a local virtual environment in the repository root:
 
-- The codebase mixes framework scaffolding with runnable components.
-- The most reliable validated path is the direct environment demo.
-- The simulation runs on CPU even when model training uses a GPU.
-- Optional modules such as the safety environment require extra dependencies.
-- Some configuration defaults and framework assumptions may need cleanup for large-scale experiments.
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip setuptools wheel
+python -m pip install -r requirements.txt
+```
 
-## Short Technical Summary
+If `gym-pybullet-drones` fails to install from PyPI in your environment, install the upstream package directly:
 
-This repository implements a multi-agent UAV waypoint navigation problem in which several drones move through randomly generated waypoints in a bounded 3D environment. The simulation backend is `gym-pybullet-drones` on top of PyBullet. The learning component is a MAPPO-style multi-agent reinforcement learning setup with decentralized actors and a centralized critic. The reward function encourages waypoint completion and progress while penalizing collisions, control effort, and time. The repository also includes optional safety, evaluation, and visualization modules.
+```bash
+python -m pip install --no-deps https://github.com/utiasDSL/gym-pybullet-drones/archive/refs/heads/main.zip
+```
+
+The helper in `scripts/_common.py` automatically re-execs into `.venv/bin/python` when a repository-local `.venv/` exists, so the scripts can be launched directly from the project root without manually activating the environment every time.
+
+## Quick Start
+
+Run a basic end-to-end sanity check:
+
+```bash
+python scripts/smoke_test.py
+```
+
+Run the heuristic controller:
+
+```bash
+python scripts/demo_waypoints.py --gui
+```
+
+Train a model:
+
+```bash
+python scripts/train.py --config configs/default.yaml
+```
+
+Evaluate the saved best checkpoint after training:
+
+```bash
+python scripts/evaluate.py --config configs/default.yaml --model checkpoints/best_model.pth
+```
+
+Replay a trained policy in the GUI:
+
+```bash
+python scripts/demo_policy.py --config configs/default.yaml --model checkpoints/best_model.pth --gui
+```
+
+Refresh plots from a training run:
+
+```bash
+python scripts/visualize.py --results-dir results
+```
+
+Visualize a saved trajectory artifact:
+
+```bash
+python scripts/visualize_trajectories.py --trajectory results/trajectories/eval_best_episode.npz
+```
+
+## Scripts
+
+### `scripts/smoke_test.py`
+
+Runs a short non-GUI validation of:
+
+- environment creation
+- action stepping
+- one training rollout
+- one PPO update
+
+Use this first when you want to confirm dependencies and tensor shapes are healthy.
+
+### `scripts/demo_waypoints.py`
+
+Runs the built-in heuristic controller. This is the easiest way to verify:
+
+- PyBullet GUI rendering
+- waypoint placement
+- mission progression
+- collision accounting
+
+### `scripts/train.py`
+
+Runs training with:
+
+- seeded environment creation
+- periodic checkpoint saves
+- periodic deterministic evaluation
+- CSV and JSON metric export
+- plot generation
+- trajectory export for train/eval examples
+
+Optional flags:
+
+- `--episodes` to override the training episode count
+- `--resume` to load a checkpoint before continuing
+- `--seed` to override the environment seed
+
+### `scripts/evaluate.py`
+
+Runs deterministic evaluation of a saved checkpoint and writes summary artifacts under the results directory.
+
+Useful flags:
+
+- `--episodes`
+- `--render`
+- `--save-video`
+- `--output`
+- `--seed`
+
+### `scripts/demo_policy.py`
+
+Runs a saved trained policy in the simulator and writes `results/trajectories/policy_demo_episode.npz`.
+
+### `scripts/visualize.py`
+
+Offline wrapper for:
+
+- regenerating training plots from `results/train/metrics.csv`
+- plotting a supplied trajectory
+- optionally exporting a trajectory video
+
+### `scripts/visualize_trajectories.py`
+
+Focused trajectory visualizer for `.npz` rollout artifacts.
+
+### `scripts/check_gpu.py`
+
+Reports whether the current PyTorch build can see an accelerator and is especially helpful for ROCm / AMD troubleshooting.
+
+## Environment
+
+The task environment is implemented in [src/environments/waypoint_env.py](src/environments/waypoint_env.py).
+
+Key environment features:
+
+- random waypoint sampling inside configurable workspace bounds
+- mission state per agent
+- waypoint-visit bookkeeping
+- collision counting
+- trajectory history export
+- optional GUI waypoint markers
+
+The default observation is local kinematic state plus mission context.
+
+For `num_waypoints = 5`, each agent observes 26 values:
+
+- position: 3
+- linear velocity: 3
+- roll, pitch, yaw: 3
+- angular velocity: 3
+- relative vector to current target waypoint: 3
+- distance to current target: 1
+- normalized waypoint index: 1
+- waypoint-visited flags: 5
+- nearest-neighbor relative vector: 3
+- nearest-neighbor distance: 1
+
+The default action mode is `VEL`, with 4 values per agent:
+
+- desired direction `x`
+- desired direction `y`
+- desired direction `z`
+- normalized speed
+
+## Reward Function
+
+The waypoint environment uses a shaped cooperative reward with the following default coefficients:
+
+- waypoint bonus: `+10.0`
+- progress reward: `+5.0 * clip(previous_distance - current_distance, -1, 1)`
+- collision penalty: `-50.0`
+- effort penalty: `-0.02 * ||action||`
+- time penalty: `-0.01`
+
+The effective team reward is the sum of the per-agent shaped rewards.
+
+Reported episode metrics include:
+
+- episode return
+- success flag
+- completion rate
+- collision count
+- waypoint visits
+- path length
+- minimum inter-agent distance
+- reward-term breakdowns
+
+## Learning Setup
+
+The main training implementation is in [src/training/mappo_runner.py](src/training/mappo_runner.py) and [src/agents/mappo/mappo_agent.py](src/agents/mappo/mappo_agent.py).
+
+The model uses:
+
+- decentralized actors operating on per-agent observations
+- a centralized critic operating on the joint observation
+- PPO-style clipped policy updates
+- generalized advantage estimation
+- full-episode on-policy rollouts
+
+The current training path also uses heuristic action guidance.
+
+That guidance:
+
+- blends policy output with a stronger waypoint-following PD-style controller
+- can be enabled separately for train and eval
+- has configurable strengths in `default.yaml`
+- is not the same thing as warmstart
+
+Warmstart is optional imitation pretraining from the heuristic controller, but it is currently disabled by default.
+
+Curriculum learning support also exists in `src/training/mappo_runner.py` and `src/training/curriculum.py`, but it is currently disabled in the default config.
+
+## Training Outputs
+
+After a training run, the project creates these runtime artifacts:
+
+- `checkpoints/best_model.pth`
+- `checkpoints/latest.pth`
+- `checkpoints/best_model_metadata.json`
+- `results/train/metrics.csv`
+- `results/train/summary.json`
+- `results/train/config.yaml`
+- `results/train/config.json`
+- `results/eval/metrics.json`
+- `results/eval/episode_metrics.csv`
+- `results/plots/*.png`
+- `results/trajectories/*.npz`
+
+These files are generated, not committed. The repository is meant to be clean before you train.
+
+## Configuration Guide
+
+The main configuration groups are:
+
+- `environment`
+- `agent`
+- `training`
+- `evaluation`
+- `visualization`
+
+Common knobs to change:
+
+- `environment.num_agents`
+- `environment.num_waypoints`
+- `environment.max_episode_steps`
+- `agent.device`
+- `agent.action_guidance_train_strength`
+- `agent.action_guidance_eval_strength`
+- `training.num_episodes`
+- `training.curriculum`
+- `training.heuristic_warmstart`
+- `evaluation.num_episodes`
+
+Typical examples:
+
+Train longer:
+
+```bash
+python scripts/train.py --config configs/default.yaml --episodes 500
+```
+
+Run with a different seed:
+
+```bash
+python scripts/train.py --config configs/default.yaml --seed 42
+```
+
+Evaluate a checkpoint without writing to the default output root:
+
+```bash
+python scripts/evaluate.py \
+  --config configs/default.yaml \
+  --model checkpoints/best_model.pth \
+  --output custom_results/eval
+```
+
+## Visualization
+
+The plotting and replay utilities live under `src/visualization/`.
+
+The default training/evaluation workflow can generate:
+
+- reward and completion plots
+- success and collision plots
+- top-down and 3D trajectory figures
+- optional MP4 replay videos
+
+Trajectory artifacts are stored as compressed `.npz` files so they can be re-plotted later without rerunning the simulator.
+
+## GPU Notes
+
+PyBullet simulation remains CPU-side. Only the neural network portion can use an accelerator.
+
+Set the device in the config with one of:
+
+- `cpu`
+- `cuda`
+- `mps`
+- `auto`
+
+For ROCm systems, PyTorch still reports the accelerator through `torch.cuda`.
+
+Use:
+
+```bash
+python scripts/check_gpu.py
+```
+
+If ROCm access is blocked by Unix group membership, the script will help point that out.
+
+## Optional Components
+
+The repository also includes:
+
+- `src/environments/safe_env.py` for safety-oriented environment extensions
+- `src/evaluation/benchmarks.py` and `src/evaluation/evaluator.py` for broader evaluation utilities
+- `src/core/` and `src/training/trainer.py` for a more generic framework layer
+
+These modules are not required for the main waypoint training workflow, but they are available if you want to extend the project.
+
+## Troubleshooting
+
+If `python scripts/train.py` or related commands fail, the usual checks are:
+
+- run `python scripts/smoke_test.py`
+- verify `gym-pybullet-drones`, `pybullet`, `torch`, `pandas`, and `matplotlib` are installed in `.venv`
+- confirm that the configured `device` is supported by the local PyTorch build
+- start with `gui: false` if GUI rendering is unstable in your session
+
+If evaluation commands complain about a missing model, train first so `checkpoints/best_model.pth` exists.
+
+## License And Packaging Notes
+
+The repository includes a `setup.py`, but the primary usage model is still running the provided scripts from the repository root.
+
+If you package or publish the project later, review the placeholder metadata in `setup.py` such as the package URL and author fields before distribution.

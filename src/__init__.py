@@ -5,7 +5,7 @@ A modular framework for multi-agent UAV simulation and training.
 Supports various environments, agents, and training algorithms.
 """
 
-__version__ = "2.1.1"
+__version__ = "2.2.0"
 __author__ = "UAV Simulation Framework Team"
 
 try:

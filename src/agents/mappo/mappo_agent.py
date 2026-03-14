@@ -38,6 +38,10 @@ class MAPPOAgent(BaseAgent):
         rollout_episodes: int = 4,
         action_std_init: float = 0.4,
         action_type: str = "continuous",
+        action_guidance_train: bool = True,
+        action_guidance_eval: bool = True,
+        action_guidance_train_strength: float = 0.8,
+        action_guidance_eval_strength: float = 0.9,
         device: str = "cpu",
         **kwargs,
     ) -> None:
@@ -55,6 +59,10 @@ class MAPPOAgent(BaseAgent):
         self.target_kl = 0.05
         self.max_log_ratio = 5.0
         self.action_type = action_type
+        self.action_guidance_train = bool(action_guidance_train)
+        self.action_guidance_eval = bool(action_guidance_eval)
+        self.action_guidance_train_strength = float(np.clip(action_guidance_train_strength, 0.0, 1.0))
+        self.action_guidance_eval_strength = float(np.clip(action_guidance_eval_strength, 0.0, 1.0))
 
         self.global_obs_dim = self.obs_dim * self.num_agents
 
@@ -101,68 +109,86 @@ class MAPPOAgent(BaseAgent):
             value = self.critic(obs_tensor).item()
         return float(value)
 
-    def _apply_action_guidance(self, observation: np.ndarray, actions: np.ndarray) -> np.ndarray:
-        """Blend raw policy outputs with waypoint-following and separation cues.
+    def _heuristic_guidance_action(self, obs: np.ndarray) -> np.ndarray:
+        """Mirror the waypoint heuristic so guidance uses a strong control prior."""
+        obs = np.asarray(obs, dtype=np.float32)
+        vel = obs[3:6]
+        relative_target = obs[12:15]
+        nearest_relative = obs[-4:-1]
+        nearest_distance = float(obs[-1])
 
-        The waypoint environment uses `ActionType.VEL`, where the first three
-        action components encode a direction and the fourth controls speed.
-        A light observation-conditioned guidance term keeps the learned policy
-        pointed at the active waypoint while steering away from nearby drones.
-        """
-        if self.action_dim != 4 or self.obs_dim < 19:
+        desired_velocity = 1.5 * relative_target - 0.4 * vel
+        if nearest_distance > 1e-6 and nearest_distance < 0.75:
+            desired_velocity = desired_velocity - 0.8 * nearest_relative / (nearest_distance**2 + 1e-6)
+
+        if self.action_dim == 4:
+            speed = float(np.linalg.norm(desired_velocity))
+            if speed > 1e-6:
+                direction = desired_velocity / speed
+            else:
+                direction = np.zeros(3, dtype=np.float32)
+            action = np.concatenate([direction, [np.clip(speed, 0.0, 1.0)]])
+        elif self.action_dim == 3:
+            action = desired_velocity
+        else:
+            action = np.array([np.clip(desired_velocity[2], -1.0, 1.0)], dtype=np.float32)
+
+        return np.clip(action, -1.0, 1.0).astype(np.float32)
+
+    def _guidance_strength(self, deterministic: bool) -> float:
+        """Resolve the configured heuristic blend weight for this mode."""
+        if deterministic:
+            return self.action_guidance_eval_strength
+        return self.action_guidance_train_strength
+
+    def _apply_action_guidance(self, observation: np.ndarray, actions: np.ndarray, deterministic: bool) -> np.ndarray:
+        """Blend raw policy outputs with the stronger waypoint heuristic controller."""
+        if self.obs_dim < 19:
+            return np.asarray(actions, dtype=np.float32)
+
+        strength = self._guidance_strength(deterministic)
+        if strength <= 0.0:
             return np.asarray(actions, dtype=np.float32)
 
         obs = np.asarray(observation, dtype=np.float32)
         guided_actions = np.asarray(actions, dtype=np.float32).copy()
 
         for agent_id in range(self.num_agents):
-            relative_target = obs[agent_id, 12:15]
-            target_distance = float(np.linalg.norm(relative_target))
-            if target_distance > 1e-6:
-                target_direction = relative_target / target_distance
+            heuristic_action = self._heuristic_guidance_action(obs[agent_id])
+            raw_action = guided_actions[agent_id].copy()
+
+            if self.action_dim == 4:
+                raw_direction = raw_action[:3]
+                raw_norm = float(np.linalg.norm(raw_direction))
+                if raw_norm > 1e-6:
+                    raw_direction = raw_direction / raw_norm
+                else:
+                    raw_direction = heuristic_action[:3].copy()
+
+                blended_direction = (1.0 - strength) * raw_direction + strength * heuristic_action[:3]
+                blended_norm = float(np.linalg.norm(blended_direction))
+                if blended_norm > 1e-6:
+                    blended_direction = blended_direction / blended_norm
+                else:
+                    blended_direction = heuristic_action[:3]
+
+                blended_speed = (1.0 - strength) * abs(float(raw_action[3])) + strength * float(heuristic_action[3])
+                guided_actions[agent_id, :3] = np.clip(blended_direction, -1.0, 1.0)
+                guided_actions[agent_id, 3] = float(np.clip(blended_speed, 0.0, 1.0))
             else:
-                target_direction = np.zeros(3, dtype=np.float32)
-
-            raw_direction = guided_actions[agent_id, :3]
-            raw_norm = float(np.linalg.norm(raw_direction))
-            if raw_norm > 1e-6:
-                raw_direction = raw_direction / raw_norm
-            else:
-                raw_direction = target_direction.copy()
-
-            nearest_relative = obs[agent_id, -4:-1]
-            nearest_distance = float(max(obs[agent_id, -1], 1e-6))
-            repulsion_direction = np.zeros(3, dtype=np.float32)
-            repulsion_weight = 0.0
-            if nearest_distance < 0.9:
-                repulsion_norm = float(np.linalg.norm(nearest_relative))
-                if repulsion_norm > 1e-6:
-                    repulsion_direction = -nearest_relative / repulsion_norm
-                    repulsion_weight = float(np.clip((0.9 - nearest_distance) / 0.35, 0.0, 1.5))
-
-            blended_direction = (
-                0.45 * raw_direction
-                + 0.65 * target_direction
-                + repulsion_weight * repulsion_direction
-            )
-            blended_norm = float(np.linalg.norm(blended_direction))
-            if blended_norm > 1e-6:
-                blended_direction = blended_direction / blended_norm
-            else:
-                blended_direction = target_direction
-
-            raw_speed = float(np.clip(abs(guided_actions[agent_id, 3]), 0.0, 1.0))
-            target_speed = float(np.clip(target_distance, 0.35, 1.0)) if target_distance > 1e-6 else 0.0
-            guided_speed = 0.4 * raw_speed + 0.6 * target_speed
-            if nearest_distance < 0.55:
-                guided_speed = min(guided_speed, 0.6)
-            if nearest_distance < 0.4:
-                guided_speed = max(guided_speed, 0.45)
-
-            guided_actions[agent_id, :3] = np.clip(blended_direction, -1.0, 1.0)
-            guided_actions[agent_id, 3] = float(np.clip(guided_speed, 0.0, 1.0))
+                guided_actions[agent_id] = np.clip(
+                    (1.0 - strength) * raw_action + strength * heuristic_action,
+                    -1.0,
+                    1.0,
+                )
 
         return guided_actions
+
+    def _should_apply_action_guidance(self, deterministic: bool) -> bool:
+        """Use the same guided control law in training and evaluation when enabled."""
+        if deterministic:
+            return self.action_guidance_eval and self.action_guidance_eval_strength > 0.0
+        return self.action_guidance_train and self.action_guidance_train_strength > 0.0
 
     def select_action(self, observation: np.ndarray) -> np.ndarray:
         """Sample an action from the actor and cache PPO bookkeeping."""
@@ -177,8 +203,12 @@ class MAPPOAgent(BaseAgent):
 
         raw_action_np = actions.squeeze(0).cpu().numpy().astype(np.float32)
         action_np = raw_action_np
-        if deterministic:
-            action_np = self._apply_action_guidance(observation=observation, actions=raw_action_np)
+        if self._should_apply_action_guidance(deterministic):
+            action_np = self._apply_action_guidance(
+                observation=observation,
+                actions=raw_action_np,
+                deterministic=deterministic,
+            )
             with torch.no_grad():
                 guided_action_tensor = torch.as_tensor(action_np, dtype=torch.float32, device=self.device).unsqueeze(0)
                 evaluation = self.actor.evaluate_actions(obs_tensor, guided_action_tensor)

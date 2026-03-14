@@ -18,7 +18,7 @@ class EnvironmentConfig:
     num_waypoints: int = 5
     waypoint_radius: float = 0.5
     collision_distance: float = 0.3
-    max_episode_steps: int = 1000
+    max_episode_steps: int = 1400
     gui: bool = False
     observation_type: str = "kin"
     action_type: str = "vel"
@@ -51,6 +51,10 @@ class AgentConfig:
     max_grad_norm: float = 0.5
     rollout_episodes: int = 4
     action_std_init: float = 0.2
+    action_guidance_train: bool = True
+    action_guidance_eval: bool = True
+    action_guidance_train_strength: float = 0.8
+    action_guidance_eval_strength: float = 0.9
     device: str = "auto"
 
 
@@ -70,7 +74,7 @@ class TrainingConfig:
     tensorboard: bool = False
     wandb: bool = False
     curriculum: bool = True
-    heuristic_warmstart: bool = True
+    heuristic_warmstart: bool = False
     heuristic_warmstart_episodes: int = 24
     heuristic_warmstart_epochs: int = 12
 
@@ -112,7 +116,7 @@ class Config:
     
     # Metadata
     name: str = "uav_simulation"
-    version: str = "2.1.1"
+    version: str = "2.2.0"
     description: str = "UAV simulation configuration"
     tags: list = field(default_factory=list)
     
@@ -287,6 +291,10 @@ def validate_config(config: Config) -> bool:
         raise ValueError("PPO epochs and mini_batch_size must be positive")
     if config.agent.rollout_episodes <= 0:
         raise ValueError("rollout_episodes must be positive")
+    if not 0.0 <= config.agent.action_guidance_train_strength <= 1.0:
+        raise ValueError("action_guidance_train_strength must be within [0, 1]")
+    if not 0.0 <= config.agent.action_guidance_eval_strength <= 1.0:
+        raise ValueError("action_guidance_eval_strength must be within [0, 1]")
     if config.agent.device not in ["auto", "cpu", "cuda", "mps"]:
         raise ValueError("Device must be 'auto', 'cpu', 'cuda', or 'mps'")
     

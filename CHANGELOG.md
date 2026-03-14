@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.2.0] - 2026-03-14
+
+### Added
+- Added configurable heuristic-guidance strengths for training and evaluation in the MAPPO agent config
+
+### Changed
+- Bumped the project version from `2.1.1` to `2.2.0`
+- Updated the default experiment to use the current maintained settings, including `max_episode_steps: 1400`, disabled curriculum, disabled heuristic warmstart, and stronger action guidance
+- Rewrote `README.md` to document the clean runtime-artifact workflow, current scripts, configuration, environment design, and training outputs
+
+### Removed
+- Removed the legacy constant-command demo under `miscellaneous/`
+- Cleaned generated runtime artifacts from the repository workspace and ignored temporary stability outputs
+
 ## [2.1.1] - 2026-03-14
 
 ### Added

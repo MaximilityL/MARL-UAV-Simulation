@@ -253,6 +253,10 @@ def create_agent(config: Config, env: WaypointEnvironment, override_type: Option
         mini_batch_size=config.agent.mini_batch_size,
         rollout_episodes=config.agent.rollout_episodes,
         action_std_init=config.agent.action_std_init,
+        action_guidance_train=config.agent.action_guidance_train,
+        action_guidance_eval=config.agent.action_guidance_eval,
+        action_guidance_train_strength=config.agent.action_guidance_train_strength,
+        action_guidance_eval_strength=config.agent.action_guidance_eval_strength,
         device=config.agent.device,
     )
 
