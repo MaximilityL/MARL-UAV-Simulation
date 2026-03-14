@@ -7,11 +7,13 @@ Sends constant commands to drones to demonstrate the environment in action.
 import numpy as np
 import time
 import argparse
+import sys
+from pathlib import Path
 from typing import Dict, Any
 
-# Import the environment and agent classes
+# Import the environment class
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.environments.waypoint_env import WaypointEnvironment
-from src.agents.base_agent import HeuristicAgent
 from gym_pybullet_drones.utils.enums import ObservationType, ActionType
 
 

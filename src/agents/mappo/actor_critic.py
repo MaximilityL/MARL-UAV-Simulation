@@ -1,18 +1,33 @@
-"""
-Actor-Critic networks for MAPPO algorithm.
-"""
+"""Actor-critic networks for continuous-control MAPPO."""
+
+from __future__ import annotations
+
+import math
+from typing import Dict, Tuple
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-from typing import Tuple
+from torch.distributions import Normal
 
-from torch.distributions import Categorical
+
+LOG_STD_MIN = -5.0
+LOG_STD_MAX = 2.0
+
+
+def _build_mlp(input_dim: int, hidden_dim: int, num_layers: int) -> nn.Sequential:
+    """Construct a simple feed-forward backbone."""
+    layers = []
+    current_dim = input_dim
+    for _ in range(num_layers):
+        layers.append(nn.Linear(current_dim, hidden_dim))
+        layers.append(nn.Tanh())
+        current_dim = hidden_dim
+    return nn.Sequential(*layers)
 
 
 class ActorNetwork(nn.Module):
-    """Actor network for MAPPO - outputs policy distribution for each agent."""
-    
+    """Shared decentralized actor for all agents."""
+
     def __init__(
         self,
         obs_dim: int,
@@ -20,200 +35,140 @@ class ActorNetwork(nn.Module):
         hidden_dim: int = 256,
         num_layers: int = 3,
         num_agents: int = 3,
-        action_type: str = "continuous"  # "continuous" or "discrete"
-    ):
-        """
-        Initialize actor network.
-        
-        Args:
-            obs_dim: Dimension of local observations
-            action_dim: Dimension of action space
-            hidden_dim: Hidden layer dimension
-            num_layers: Number of hidden layers
-            num_agents: Number of agents
-            action_type: Type of action space
-        """
-        super(ActorNetwork, self).__init__()
-        
-        self.num_agents = num_agents
-        self.action_dim = action_dim
-        self.action_type = action_type
-        
-        # Build network layers
-        layers = []
-        input_dim = obs_dim
-        
-        for i in range(num_layers):
-            layers.append(nn.Linear(input_dim, hidden_dim))
-            layers.append(nn.ReLU())
-            layers.append(nn.LayerNorm(hidden_dim))
-            input_dim = hidden_dim
-        
-        self.feature_extractor = nn.Sequential(*layers)
-        
-        # Policy heads for each agent
-        if action_type == "discrete":
-            self.policy_heads = nn.ModuleList([
-                nn.Linear(hidden_dim, action_dim) for _ in range(num_agents)
-            ])
-        else:  # continuous
-            # Mean and log_std for continuous actions
-            self.mean_heads = nn.ModuleList([
-                nn.Linear(hidden_dim, action_dim) for _ in range(num_agents)
-            ])
-            self.log_std_heads = nn.ModuleList([
-                nn.Linear(hidden_dim, action_dim) for _ in range(num_agents)
-            ])
-        
-        # Initialize weights
+        action_std_init: float = 0.4,
+        action_type: str = "continuous",
+    ) -> None:
+        super().__init__()
+
+        if action_type != "continuous":
+            raise ValueError("This MAPPO implementation supports continuous actions only")
+
+        self.obs_dim = int(obs_dim)
+        self.action_dim = int(action_dim)
+        self.num_agents = int(num_agents)
+
+        self.backbone = _build_mlp(self.obs_dim, hidden_dim, num_layers)
+        self.mean_head = nn.Linear(hidden_dim, self.action_dim)
+        initial_log_std = math.log(max(action_std_init, 1e-4))
+        self.log_std = nn.Parameter(torch.full((1, 1, self.action_dim), initial_log_std))
+
         self.apply(self._init_weights)
-    
-    def _init_weights(self, module):
-        """Initialize network weights."""
+
+    @staticmethod
+    def _init_weights(module: nn.Module) -> None:
+        """Orthogonal initialization for PPO-friendly networks."""
         if isinstance(module, nn.Linear):
-            torch.nn.init.orthogonal_(module.weight, gain=0.01)
-            torch.nn.init.constant_(module.bias, 0)
-    
-    def forward(self, obs):
-        """
-        Forward pass through actor network.
-        
-        Args:
-            obs: Local observations [batch_size, num_agents, obs_dim]
-            
-        Returns:
-            action_output: Action outputs for each agent
-        """
+            gain = 1.0 if module.out_features == 1 else 0.01
+            nn.init.orthogonal_(module.weight, gain=gain)
+            nn.init.constant_(module.bias, 0.0)
+
+    def _validate_obs(self, obs: torch.Tensor) -> Tuple[int, int, int]:
+        """Validate observation tensor shape."""
+        if obs.ndim != 3:
+            raise ValueError(f"Expected obs shape [batch, num_agents, obs_dim], got {tuple(obs.shape)}")
         batch_size, num_agents, obs_dim = obs.shape
-        
-        # Extract features for all agents
-        obs_flat = obs.view(-1, obs_dim)
-        features = self.feature_extractor(obs_flat)
-        features = features.view(batch_size, num_agents, -1)
-        
-        # Generate action outputs for each agent
-        if self.action_type == "discrete":
-            action_logits = []
-            for i in range(num_agents):
-                logits = self.policy_heads[i](features[:, i, :])
-                action_logits.append(logits)
-            action_output = torch.stack(action_logits, dim=1)
-        else:  # continuous
-            action_means = []
-            action_log_stds = []
-            for i in range(num_agents):
-                mean = self.mean_heads[i](features[:, i, :])
-                log_std = self.log_std_heads[i](features[:, i, :])
-                action_means.append(mean)
-                action_log_stds.append(log_std)
-            action_output = (torch.stack(action_means, dim=1), torch.stack(action_log_stds, dim=1))
-        
-        return action_output
-    
-    def get_action_and_logprob(self, obs, deterministic=False):
-        """
-        Get actions and log probabilities.
-        
-        Args:
-            obs: Local observations
-            deterministic: Whether to take deterministic actions
-            
-        Returns:
-            actions: Selected actions
-            log_probs: Log probabilities of actions
-            entropy: Policy entropy
-        """
-        action_output = self.forward(obs)
-        
-        if self.action_type == "discrete":
-            action_logits = action_output
-            action_probs = F.softmax(action_logits, dim=-1)
-            
-            if deterministic:
-                actions = torch.argmax(action_probs, dim=-1)
-                log_probs = F.log_softmax(action_logits, dim=-1)
-                log_probs = log_probs.gather(-1, actions.unsqueeze(-1)).squeeze(-1)
-                entropy = -(action_probs * F.log_softmax(action_logits, dim=-1)).sum(dim=-1)
-            else:
-                dist = Categorical(action_probs)
-                actions = dist.sample()
-                log_probs = dist.log_prob(actions)
-                entropy = dist.entropy()
-        else:  # continuous
-            action_means, action_log_stds = action_output
-            action_stds = torch.exp(action_log_stds)
-            
-            if deterministic:
-                actions = action_means
-                # For deterministic actions, compute log prob at the mean
-                log_probs = -0.5 * torch.sum(action_log_stds + ((actions - action_means) ** 2) / (action_stds ** 2 + 1e-8), dim=-1)
-                entropy = torch.zeros_like(log_probs)
-            else:
-                dist = torch.distributions.Normal(action_means, action_stds)
-                actions = dist.sample()
-                log_probs = dist.log_prob(actions).sum(dim=-1)
-                entropy = dist.entropy().sum(dim=-1)
-        
-        return actions, log_probs, entropy
+        if num_agents != self.num_agents:
+            raise ValueError(f"Expected {self.num_agents} agents, got {num_agents}")
+        if obs_dim != self.obs_dim:
+            raise ValueError(f"Expected obs dim {self.obs_dim}, got {obs_dim}")
+        return batch_size, num_agents, obs_dim
+
+    def forward(self, obs: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Return per-agent Gaussian mean and log-std parameters."""
+        batch_size, num_agents, obs_dim = self._validate_obs(obs)
+        flat_obs = obs.reshape(batch_size * num_agents, obs_dim)
+        features = self.backbone(flat_obs)
+        means = self.mean_head(features).reshape(batch_size, num_agents, self.action_dim)
+        log_std = self.log_std.expand_as(means).clamp(LOG_STD_MIN, LOG_STD_MAX)
+        return means, log_std
+
+    @staticmethod
+    def _squashed_log_prob(
+        base_dist: Normal, pre_tanh_actions: torch.Tensor, squashed_actions: torch.Tensor
+    ) -> torch.Tensor:
+        """Compute log-probabilities under a tanh-squashed Gaussian."""
+        log_prob = base_dist.log_prob(pre_tanh_actions) - torch.log(
+            1.0 - squashed_actions.pow(2) + 1e-6
+        )
+        return log_prob.sum(dim=-1)
+
+    def get_action_and_logprob(
+        self, obs: torch.Tensor, deterministic: bool = False
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Sample or deterministically produce bounded actions."""
+        means, log_std = self.forward(obs)
+        std = log_std.exp()
+        base_dist = Normal(means, std)
+        if deterministic:
+            pre_tanh_actions = means
+        else:
+            pre_tanh_actions = base_dist.rsample()
+        actions = torch.tanh(pre_tanh_actions)
+        per_agent_log_prob = self._squashed_log_prob(base_dist, pre_tanh_actions, actions)
+        joint_log_prob = per_agent_log_prob.sum(dim=1)
+        entropy = (0.5 + 0.5 * math.log(2.0 * math.pi) + log_std).sum(dim=-1)
+        return actions, joint_log_prob, per_agent_log_prob, entropy
+
+    def evaluate_actions(self, obs: torch.Tensor, actions: torch.Tensor) -> Dict[str, torch.Tensor]:
+        """Evaluate stored actions under the current policy for PPO."""
+        self._validate_obs(obs)
+        if actions.ndim != 3:
+            raise ValueError(
+                f"Expected action shape [batch, num_agents, action_dim], got {tuple(actions.shape)}"
+            )
+        if actions.shape[1] != self.num_agents or actions.shape[2] != self.action_dim:
+            raise ValueError(
+                f"Expected action shape [batch, {self.num_agents}, {self.action_dim}], got {tuple(actions.shape)}"
+            )
+
+        means, log_std = self.forward(obs)
+        std = log_std.exp()
+        base_dist = Normal(means, std)
+        clipped_actions = actions.clamp(-0.999999, 0.999999)
+        pre_tanh_actions = torch.atanh(clipped_actions)
+        per_agent_log_prob = self._squashed_log_prob(base_dist, pre_tanh_actions, clipped_actions)
+        joint_log_prob = per_agent_log_prob.sum(dim=1)
+        entropy = (0.5 + 0.5 * math.log(2.0 * math.pi) + log_std).sum(dim=-1)
+
+        return {
+            "joint_log_prob": joint_log_prob,
+            "per_agent_log_prob": per_agent_log_prob,
+            "entropy": entropy,
+        }
 
 
 class CriticNetwork(nn.Module):
-    """Centralized critic network for MAPPO - has access to all agents' information."""
-    
+    """Centralized scalar critic that consumes the joint observation."""
+
     def __init__(
         self,
         global_obs_dim: int,
         num_agents: int = 3,
         hidden_dim: int = 256,
-        num_layers: int = 3
-    ):
-        """
-        Initialize critic network.
-        
-        Args:
-            global_obs_dim: Dimension of global observations (all agents combined)
-            num_agents: Number of agents
-            hidden_dim: Hidden layer dimension
-            num_layers: Number of hidden layers
-        """
-        super(CriticNetwork, self).__init__()
-        
-        self.num_agents = num_agents
-        
-        # Build network layers
-        layers = []
-        input_dim = global_obs_dim
-        
-        for i in range(num_layers):
-            layers.append(nn.Linear(input_dim, hidden_dim))
-            layers.append(nn.ReLU())
-            layers.append(nn.LayerNorm(hidden_dim))
-            input_dim = hidden_dim
-        
-        self.feature_extractor = nn.Sequential(*layers)
-        
-        # Value head outputs single value for the whole team
+        num_layers: int = 3,
+    ) -> None:
+        super().__init__()
+        self.global_obs_dim = int(global_obs_dim)
+        self.num_agents = int(num_agents)
+        self.backbone = _build_mlp(self.global_obs_dim, hidden_dim, num_layers)
         self.value_head = nn.Linear(hidden_dim, 1)
-        
-        # Initialize weights
         self.apply(self._init_weights)
-    
-    def _init_weights(self, module):
-        """Initialize network weights."""
+
+    @staticmethod
+    def _init_weights(module: nn.Module) -> None:
+        """Orthogonal initialization for the centralized value function."""
         if isinstance(module, nn.Linear):
-            torch.nn.init.orthogonal_(module.weight, gain=1.0)
-            torch.nn.init.constant_(module.bias, 0)
-    
-    def forward(self, global_obs):
-        """
-        Forward pass through critic network.
-        
-        Args:
-            global_obs: Global observations [batch_size, global_obs_dim]
-            
-        Returns:
-            values: State values [batch_size, 1]
-        """
-        features = self.feature_extractor(global_obs)
-        values = self.value_head(features)
-        return values
+            gain = 1.0 if module.out_features == 1 else 0.01
+            nn.init.orthogonal_(module.weight, gain=gain)
+            nn.init.constant_(module.bias, 0.0)
+
+    def forward(self, global_obs: torch.Tensor) -> torch.Tensor:
+        """Predict a scalar team value per transition."""
+        if global_obs.ndim == 3:
+            global_obs = global_obs.reshape(global_obs.shape[0], -1)
+        if global_obs.ndim != 2:
+            raise ValueError(f"Expected critic input [batch, global_obs_dim], got {tuple(global_obs.shape)}")
+        if global_obs.shape[1] != self.global_obs_dim:
+            raise ValueError(f"Expected critic input dim {self.global_obs_dim}, got {global_obs.shape[1]}")
+        features = self.backbone(global_obs)
+        return self.value_head(features).squeeze(-1)

@@ -1,25 +1,30 @@
-# Default configuration for UAV simulation framework
+# Default configuration for cooperative MAPPO waypoint navigation
 
-name: "uav_simulation_default"
-version: "1.0.0"
-description: "Default configuration for UAV waypoint navigation"
-tags: ["default", "waypoint", "mappo"]
+name: "mappo_waypoint_default"
+version: "2.1.0"
+description: "Cooperative multi-agent UAV waypoint navigation with MAPPO"
+tags: ["mappo", "waypoint", "pybullet", "multi-agent-rl"]
 
-# Environment configuration
 environment:
-  type: "waypoint"  # "waypoint" or "safe"
+  type: "waypoint"
   num_agents: 3
   num_waypoints: 5
   waypoint_radius: 0.5
   collision_distance: 0.3
-  max_episode_steps: 1000
+  max_episode_steps: 300
   gui: false
+  observation_type: "kin"
+  action_type: "vel"
+  pyb_freq: 240
+  ctrl_freq: 30
+  seed: 7
+  initial_spacing: 0.6
+  show_waypoint_markers: true
   workspace_bounds: [[-2.0, 2.0], [-2.0, 2.0], [0.5, 2.0]]
 
-# Agent configuration
 agent:
-  type: "mappo"  # "mappo", "random", "heuristic"
-  obs_dim: 20
+  type: "mappo"
+  obs_dim: 26
   action_dim: 4
   hidden_dim: 256
   num_layers: 3
@@ -31,33 +36,44 @@ agent:
   entropy_coef: 0.01
   value_coef: 0.5
   buffer_capacity: 10000
-  device: "cpu"  # "cpu" or "cuda"
+  ppo_epochs: 8
+  mini_batch_size: 128
+  max_grad_norm: 0.5
+  rollout_episodes: 4
+  action_std_init: 0.4
+  device: "cpu"
 
-# Training configuration
 training:
-  num_episodes: 5000
-  save_interval: 100
-  eval_interval: 50
-  max_training_time: null  # No time limit
+  num_episodes: 100
+  save_interval: 25
+  eval_interval: 10
+  max_training_time: null
   checkpoint_dir: "checkpoints"
   log_dir: "logs"
+  results_dir: "results"
+  moving_average_window: 10
+  eval_episodes: 5
+  save_best_metric: "success_rate"
   tensorboard: false
   wandb: false
   curriculum: false
 
-# Evaluation configuration
 evaluation:
-  num_episodes: 100
+  num_episodes: 20
   render: false
   save_trajectories: true
   compute_metrics: true
   compare_models: false
+  deterministic: true
+  output_dir: "results/eval"
+  save_video: false
 
-# Visualization configuration
 visualization:
   plot_3d: true
   plot_rewards: true
   plot_trajectories: true
   live_visualization: false
   save_plots: true
-  plot_dir: "plots"
+  plot_dir: "results/plots"
+  video_dir: "results/videos"
+  video_fps: 10

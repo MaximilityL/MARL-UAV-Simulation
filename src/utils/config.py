@@ -18,8 +18,15 @@ class EnvironmentConfig:
     num_waypoints: int = 5
     waypoint_radius: float = 0.5
     collision_distance: float = 0.3
-    max_episode_steps: int = 1000
+    max_episode_steps: int = 300
     gui: bool = False
+    observation_type: str = "kin"
+    action_type: str = "vel"
+    pyb_freq: int = 240
+    ctrl_freq: int = 30
+    seed: int = 7
+    initial_spacing: float = 0.6
+    show_waypoint_markers: bool = True
     workspace_bounds: tuple = ((-2.0, 2.0), (-2.0, 2.0), (0.5, 2.0))
 
 
@@ -27,7 +34,7 @@ class EnvironmentConfig:
 class AgentConfig:
     """Agent configuration."""
     type: str = "mappo"
-    obs_dim: int = 20
+    obs_dim: int = 26
     action_dim: int = 4
     hidden_dim: int = 256
     num_layers: int = 3
@@ -39,19 +46,28 @@ class AgentConfig:
     entropy_coef: float = 0.01
     value_coef: float = 0.5
     buffer_capacity: int = 10000
+    ppo_epochs: int = 8
+    mini_batch_size: int = 128
+    max_grad_norm: float = 0.5
+    rollout_episodes: int = 4
+    action_std_init: float = 0.4
     device: str = "cpu"
 
 
 @dataclass
 class TrainingConfig:
     """Training configuration."""
-    num_episodes: int = 5000
-    save_interval: int = 100
-    eval_interval: int = 50
+    num_episodes: int = 100
+    save_interval: int = 25
+    eval_interval: int = 10
     max_training_time: Optional[float] = None
     checkpoint_dir: str = "checkpoints"
     log_dir: str = "logs"
-    tensorboard: bool = True
+    results_dir: str = "results"
+    moving_average_window: int = 10
+    eval_episodes: int = 5
+    save_best_metric: str = "success_rate"
+    tensorboard: bool = False
     wandb: bool = False
     curriculum: bool = False
 
@@ -59,11 +75,14 @@ class TrainingConfig:
 @dataclass
 class EvaluationConfig:
     """Evaluation configuration."""
-    num_episodes: int = 100
+    num_episodes: int = 20
     render: bool = False
     save_trajectories: bool = True
     compute_metrics: bool = True
     compare_models: bool = False
+    deterministic: bool = True
+    output_dir: str = "results/eval"
+    save_video: bool = False
 
 
 @dataclass
@@ -74,7 +93,9 @@ class VisualizationConfig:
     plot_trajectories: bool = True
     live_visualization: bool = False
     save_plots: bool = True
-    plot_dir: str = "plots"
+    plot_dir: str = "results/plots"
+    video_dir: str = "results/videos"
+    video_fps: int = 10
 
 
 @dataclass
@@ -88,7 +109,7 @@ class Config:
     
     # Metadata
     name: str = "uav_simulation"
-    version: str = "1.0.0"
+    version: str = "1.0.1"
     description: str = "UAV simulation configuration"
     tags: list = field(default_factory=list)
     
@@ -245,6 +266,12 @@ def validate_config(config: Config) -> bool:
         raise ValueError("Number of waypoints must be positive")
     if config.environment.collision_distance <= 0:
         raise ValueError("Collision distance must be positive")
+    if config.environment.max_episode_steps <= 0:
+        raise ValueError("max_episode_steps must be positive")
+    if config.environment.ctrl_freq <= 0 or config.environment.pyb_freq <= 0:
+        raise ValueError("Simulation frequencies must be positive")
+    if config.environment.pyb_freq % config.environment.ctrl_freq != 0:
+        raise ValueError("pyb_freq must be divisible by ctrl_freq")
     
     # Validate agent
     if config.agent.obs_dim <= 0:
@@ -253,10 +280,20 @@ def validate_config(config: Config) -> bool:
         raise ValueError("Action dimension must be positive")
     if config.agent.lr_actor <= 0 or config.agent.lr_critic <= 0:
         raise ValueError("Learning rates must be positive")
+    if config.agent.ppo_epochs <= 0 or config.agent.mini_batch_size <= 0:
+        raise ValueError("PPO epochs and mini_batch_size must be positive")
+    if config.agent.rollout_episodes <= 0:
+        raise ValueError("rollout_episodes must be positive")
     
     # Validate training
     if config.training.num_episodes <= 0:
         raise ValueError("Number of training episodes must be positive")
+    if config.training.eval_episodes <= 0:
+        raise ValueError("Training eval_episodes must be positive")
+    if config.evaluation.num_episodes <= 0:
+        raise ValueError("Evaluation num_episodes must be positive")
+
+    return True
     
     # Validate device
     if config.agent.device not in ["cpu", "cuda"]:

@@ -154,9 +154,10 @@ class HeuristicAgent(BaseAgent):
     
     def __init__(self, obs_dim: int, action_dim: int, **kwargs):
         super().__init__(obs_dim, action_dim, **kwargs)
-        self.gain_p = 1.0  # Proportional gain
-        self.gain_d = 0.1  # Derivative gain
-        self.prev_error = None
+        self.gain_p = 1.5
+        self.gain_d = 0.4
+        self.repulsion_gain = 0.8
+        self.repulsion_distance = 0.75
     
     def select_action(self, observation: np.ndarray) -> np.ndarray:
         """Select action using simple PD controller."""
@@ -171,27 +172,30 @@ class HeuristicAgent(BaseAgent):
     
     def _compute_action(self, obs: np.ndarray) -> np.ndarray:
         """Compute action for single agent using PD control."""
-        # Extract position and target waypoint from observation
-        # Assuming observation structure: [pos(3), vel(3), quat(4), ang_vel(3), target_waypoint(3), distance(1), ...]
-        pos = obs[:3]
-        target_waypoint = obs[12:15]  # Target waypoint starts after base obs (12 elements)
-        
-        # Compute error
-        error = target_waypoint - pos
-        
-        # PD control
-        if self.prev_error is not None:
-            derivative = error - self.prev_error
-            action = self.gain_p * error + self.gain_d * derivative
+        obs = np.asarray(obs, dtype=np.float32)
+        vel = obs[3:6]
+        relative_target = obs[12:15]
+        nearest_relative = obs[-4:-1]
+        nearest_distance = float(obs[-1])
+
+        desired_velocity = self.gain_p * relative_target - self.gain_d * vel
+        if nearest_distance > 1e-6 and nearest_distance < self.repulsion_distance:
+            repulsion = -self.repulsion_gain * nearest_relative / (nearest_distance ** 2 + 1e-6)
+            desired_velocity = desired_velocity + repulsion
+
+        if self.action_dim == 4:
+            speed = np.linalg.norm(desired_velocity)
+            if speed > 1e-6:
+                direction = desired_velocity / speed
+            else:
+                direction = np.zeros(3, dtype=np.float32)
+            action = np.concatenate([direction, [np.clip(speed, 0.0, 1.0)]])
+        elif self.action_dim == 3:
+            action = desired_velocity
         else:
-            action = self.gain_p * error
-        
-        self.prev_error = error.copy()
-        
-        # Clip action to reasonable bounds
-        action = np.clip(action, -1.0, 1.0)
-        
-        return action
+            action = np.array([np.clip(desired_velocity[2], -1.0, 1.0)], dtype=np.float32)
+
+        return np.clip(action, -1.0, 1.0).astype(np.float32)
     
     def update(self, experiences: List[Tuple]) -> Dict[str, float]:
         """Heuristic agent doesn't learn."""

@@ -1,9 +1,13 @@
-"""
-Training infrastructure for UAV simulation.
-"""
+"""Training entrypoints for the runnable MAPPO waypoint pipeline."""
 
-from .trainer import Trainer
-from .curriculum import Curriculum
-from .callbacks import Callback, TrainingCallback
+from .mappo_runner import demo_heuristic_policy
+from .mappo_runner import demo_trained_policy
+from .mappo_runner import evaluate_agent
+from .mappo_runner import train_agent
 
-__all__ = ["Trainer", "Curriculum", "Callback", "TrainingCallback"]
+__all__ = [
+    "train_agent",
+    "evaluate_agent",
+    "demo_heuristic_policy",
+    "demo_trained_policy",
+]
