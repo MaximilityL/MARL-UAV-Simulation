@@ -18,7 +18,7 @@ class EnvironmentConfig:
     num_waypoints: int = 5
     waypoint_radius: float = 0.5
     collision_distance: float = 0.3
-    max_episode_steps: int = 300
+    max_episode_steps: int = 1000
     gui: bool = False
     observation_type: str = "kin"
     action_type: str = "vel"
@@ -43,23 +43,23 @@ class AgentConfig:
     gamma: float = 0.99
     gae_lambda: float = 0.95
     clip_epsilon: float = 0.2
-    entropy_coef: float = 0.01
+    entropy_coef: float = 0.005
     value_coef: float = 0.5
     buffer_capacity: int = 10000
-    ppo_epochs: int = 8
-    mini_batch_size: int = 128
+    ppo_epochs: int = 4
+    mini_batch_size: int = 256
     max_grad_norm: float = 0.5
     rollout_episodes: int = 4
-    action_std_init: float = 0.4
-    device: str = "cpu"
+    action_std_init: float = 0.2
+    device: str = "auto"
 
 
 @dataclass
 class TrainingConfig:
     """Training configuration."""
-    num_episodes: int = 100
-    save_interval: int = 25
-    eval_interval: int = 10
+    num_episodes: int = 300
+    save_interval: int = 20
+    eval_interval: int = 20
     max_training_time: Optional[float] = None
     checkpoint_dir: str = "checkpoints"
     log_dir: str = "logs"
@@ -69,7 +69,10 @@ class TrainingConfig:
     save_best_metric: str = "success_rate"
     tensorboard: bool = False
     wandb: bool = False
-    curriculum: bool = False
+    curriculum: bool = True
+    heuristic_warmstart: bool = True
+    heuristic_warmstart_episodes: int = 24
+    heuristic_warmstart_epochs: int = 12
 
 
 @dataclass
@@ -109,7 +112,7 @@ class Config:
     
     # Metadata
     name: str = "uav_simulation"
-    version: str = "1.0.1"
+    version: str = "2.1.1"
     description: str = "UAV simulation configuration"
     tags: list = field(default_factory=list)
     
@@ -284,19 +287,76 @@ def validate_config(config: Config) -> bool:
         raise ValueError("PPO epochs and mini_batch_size must be positive")
     if config.agent.rollout_episodes <= 0:
         raise ValueError("rollout_episodes must be positive")
+    if config.agent.device not in ["auto", "cpu", "cuda", "mps"]:
+        raise ValueError("Device must be 'auto', 'cpu', 'cuda', or 'mps'")
     
     # Validate training
     if config.training.num_episodes <= 0:
         raise ValueError("Number of training episodes must be positive")
     if config.training.eval_episodes <= 0:
         raise ValueError("Training eval_episodes must be positive")
+    if config.training.heuristic_warmstart_episodes <= 0:
+        raise ValueError("heuristic_warmstart_episodes must be positive")
+    if config.training.heuristic_warmstart_epochs <= 0:
+        raise ValueError("heuristic_warmstart_epochs must be positive")
     if config.evaluation.num_episodes <= 0:
         raise ValueError("Evaluation num_episodes must be positive")
 
     return True
-    
-    # Validate device
-    if config.agent.device not in ["cpu", "cuda"]:
-        raise ValueError("Device must be 'cpu' or 'cuda'")
-    
-    return True
+
+
+def resolve_torch_device(requested_device: str) -> str:
+    """Resolve a requested compute device against the locally installed PyTorch build."""
+    normalized = str(requested_device).strip().lower()
+    if normalized not in {"auto", "cpu", "cuda", "mps"}:
+        raise ValueError(f"Unsupported device: {requested_device}")
+
+    try:
+        import torch
+    except ImportError:
+        return "cpu"
+
+    has_mps = hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+
+    if normalized == "auto":
+        if torch.cuda.is_available():
+            return "cuda"
+        if has_mps:
+            return "mps"
+        return "cpu"
+
+    if normalized == "cuda" and not torch.cuda.is_available():
+        return "cpu"
+    if normalized == "mps" and not has_mps:
+        return "cpu"
+    return normalized
+
+
+def diagnose_torch_device_resolution(requested_device: str) -> Optional[str]:
+    """Explain why a requested accelerator device was not selected."""
+    normalized = str(requested_device).strip().lower()
+
+    try:
+        import torch
+    except ImportError:
+        return "PyTorch is not installed in the active environment."
+
+    if normalized in {"auto", "cuda"} and getattr(torch.version, "hip", None) and not torch.cuda.is_available():
+        if os.path.exists("/dev/kfd"):
+            try:
+                fd = os.open("/dev/kfd", os.O_RDWR)
+                os.close(fd)
+            except PermissionError:
+                return (
+                    "ROCm PyTorch is installed, but /dev/kfd is not accessible. "
+                    "Add your user to the 'render' and 'video' groups, then start a new login session."
+                )
+        return "ROCm PyTorch is installed, but no AMD GPU is currently visible to torch."
+
+    if normalized == "cuda" and not torch.cuda.is_available():
+        return "Requested 'cuda', but no CUDA/ROCm device is available in the active PyTorch build."
+
+    if normalized == "mps" and not (hasattr(torch.backends, "mps") and torch.backends.mps.is_available()):
+        return "Requested 'mps', but Apple Metal is not available in the active PyTorch build."
+
+    return None

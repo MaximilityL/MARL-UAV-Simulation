@@ -1,6 +1,6 @@
 # Multi-Agent UAV Waypoint Navigation
 
-Version: `2.1.0`
+Version: `2.1.1`
 
 This repository contains a runnable cooperative multi-agent UAV waypoint navigation project built on `gym-pybullet-drones`, with MAPPO training, evaluation, visualization, demos, and saved reusable analysis artifacts.
 
@@ -67,9 +67,9 @@ The implementation is designed so that each UAV receives local information suita
 
 The environment supports `gym-pybullet-drones` action modes. The waypoint environment defaults to:
 
-- `ActionType.ONE_D_RPM`
+- `ActionType.VEL`
 
-The included demo uses constant 1D RPM-style commands for each drone. Other action modes are available through the underlying aviary abstraction.
+The included waypoint demos use velocity-direction commands with a normalized speed term. Other action modes are available through the underlying aviary abstraction.
 
 ### 4. Reward Design
 
@@ -84,9 +84,9 @@ In the current implementation, each agent reward is composed of:
 The current reward weights in `WaypointEnvironment` are:
 
 - waypoint reward: `+10.0`
-- progress reward: `+1 / (1 + distance)`
+- progress reward: `+5.0 * clip(previous_distance - current_distance, -1, 1)`
 - collision penalty: `-50.0`
-- efficiency penalty: `-0.1 * ||action||`
+- efficiency penalty: `-0.02 * ||action||`
 - time penalty: `-0.01`
 
 This can be summarized qualitatively as:
@@ -146,13 +146,14 @@ In the config, the agent device is set through:
 
 ```yaml
 agent:
-  device: "cpu"  # or "cuda"
+  device: "auto"  # or "cpu" / "cuda"
 ```
 
 Practical note:
 
 - setting `device: "cuda"` only affects the neural network side
 - it does not move the PyBullet simulation itself onto the GPU
+- AMD GPUs use the same `cuda` device string through ROCm-enabled PyTorch
 
 ## Installation
 
@@ -175,6 +176,29 @@ python -m pip install torch
 ```
 
 The repository also includes a broader `requirements.txt`, but `gym-pybullet-drones` may need to be installed from upstream source rather than directly from PyPI, depending on your environment.
+
+### AMD GPU / ROCm Notes
+
+For AMD GPUs, keep `agent.device: "auto"` or set `agent.device: "cuda"`. ROCm-enabled PyTorch still exposes the accelerator through `torch.cuda`.
+
+Use the bundled diagnostic script first:
+
+```bash
+python scripts/check_gpu.py
+```
+
+If it reports `dev_kfd_access=permission-denied`, ROCm cannot open the kernel driver device. The usual fix is:
+
+- add your user to the `render` and `video` groups
+- log out and back in so the new groups become active in your session
+
+If your username is already listed in those groups but the current shell still cannot see the GPU, your login session is stale. A temporary workaround is to launch commands under the `render` group:
+
+```bash
+sg render -c 'python scripts/train.py --config configs/default.yaml'
+sg render -c 'python scripts/evaluate.py --config configs/default.yaml --model checkpoints/best_model.pth'
+sg render -c 'python scripts/demo_policy.py --config configs/default.yaml --model checkpoints/best_model.pth --gui'
+```
 
 ## Quick Start
 
@@ -223,7 +247,7 @@ agent:
   lr_critic: 0.001
   gamma: 0.99
   gae_lambda: 0.95
-  device: "cpu"
+  device: "auto"
 ```
 
 ## Actual Project Structure

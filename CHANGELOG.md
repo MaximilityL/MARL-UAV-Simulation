@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.1.1] - 2026-03-14
+
+### Added
+- Added `scripts/check_gpu.py` to diagnose CUDA/ROCm visibility, device-node access, and stale Unix group sessions
+- Added best-checkpoint metadata and logged evaluation average return during periodic training evaluation
+
+### Changed
+- Bumped the project version from `2.1.0` to `2.1.1`
+- Aligned package/config metadata around the current defaults, including `device: "auto"` and the 300-episode training schedule
+- Made best-checkpoint selection use deterministic evaluation success, completion rate, and average episode return without overwriting on ties
+
+### Fixed
+- Hardened PPO updates against NaN/Inf batches and oversized KL jumps
+- Improved waypoint sampling, progress shaping, and deterministic action guidance for the cooperative waypoint task
+
 ## [2.1.0] - 2026-03-14
 
 ### Added

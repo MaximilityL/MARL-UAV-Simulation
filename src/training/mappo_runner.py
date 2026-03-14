@@ -11,10 +11,11 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 import torch
+import torch.nn.functional as F
 
 from ..agents import HeuristicAgent, MAPPOAgent
 from ..environments import WaypointEnvironment
-from ..utils.config import Config, save_config
+from ..utils.config import Config, diagnose_torch_device_resolution, resolve_torch_device, save_config
 from ..visualization.artifact_plots import (
     plot_training_curves,
     plot_trajectory_views,
@@ -46,6 +47,102 @@ def save_json(path: str | Path, payload: Dict) -> Path:
     with open(path, "w", encoding="utf-8") as file:
         json.dump(_to_serializable(payload), file, indent=2)
     return path
+
+
+def _lerp(start: float, end: float, alpha: float) -> float:
+    """Linearly interpolate between two scalar values."""
+    return float((1.0 - alpha) * start + alpha * end)
+
+
+def _easy_workspace_bounds(hard_bounds: np.ndarray) -> np.ndarray:
+    """Build an easier workspace with the same center but a tighter sampling volume."""
+    easy_bounds = np.asarray(hard_bounds, dtype=np.float32).copy()
+    for axis in (0, 1):
+        center = float(np.mean(hard_bounds[axis]))
+        half_span = float(hard_bounds[axis, 1] - hard_bounds[axis, 0]) * 0.3
+        easy_bounds[axis, 0] = center - half_span
+        easy_bounds[axis, 1] = center + half_span
+
+    easy_bounds[2, 0] = hard_bounds[2, 0]
+    z_span = float(hard_bounds[2, 1] - hard_bounds[2, 0])
+    easy_bounds[2, 1] = min(hard_bounds[2, 1], hard_bounds[2, 0] + max(1.0, z_span * 0.7))
+    if easy_bounds[2, 1] <= easy_bounds[2, 0] + 0.2:
+        easy_bounds[2, 1] = min(hard_bounds[2, 1], easy_bounds[2, 0] + 0.2)
+    return easy_bounds
+
+
+def _scheduled_curriculum_alpha(total_episodes: int, episode_idx: int) -> float:
+    """Monotonic difficulty target used as the anchor for curriculum sampling."""
+    curriculum_horizon = max(1, int(round(total_episodes * 0.9)))
+    if curriculum_horizon <= 1:
+        return 1.0
+    return min(1.0, episode_idx / float(curriculum_horizon - 1))
+
+
+def _curriculum_alpha_for_episode(total_episodes: int, episode_idx: int) -> Tuple[float, float]:
+    """Sample a difficulty that stays learnable without drifting into trivial resets."""
+    scheduled_alpha = _scheduled_curriculum_alpha(total_episodes=total_episodes, episode_idx=episode_idx)
+    if episode_idx < max(10, total_episodes // 12):
+        actual_alpha = max(0.35, scheduled_alpha)
+    elif episode_idx % 10 == 0:
+        actual_alpha = max(0.5, scheduled_alpha * 0.85)
+    else:
+        actual_alpha = max(0.35, scheduled_alpha)
+    return float(actual_alpha), float(scheduled_alpha)
+
+
+def set_environment_difficulty(
+    env: WaypointEnvironment,
+    config: Config,
+    alpha: float,
+) -> Dict[str, float]:
+    """Apply a fixed curriculum difficulty to the live environment."""
+    hard_bounds = np.asarray(config.environment.workspace_bounds, dtype=np.float32)
+    easy_bounds = _easy_workspace_bounds(hard_bounds)
+    easy_waypoint_radius = max(config.environment.waypoint_radius * 1.6, config.environment.waypoint_radius + 0.3)
+    easy_max_steps = max(int(round(config.environment.max_episode_steps * 1.2)), config.environment.max_episode_steps)
+
+    env.workspace_bounds = ((1.0 - alpha) * easy_bounds + alpha * hard_bounds).astype(np.float32)
+    env.waypoint_radius = _lerp(
+        easy_waypoint_radius,
+        config.environment.waypoint_radius,
+        alpha,
+    )
+    env.max_episode_steps = int(
+        round(_lerp(easy_max_steps, config.environment.max_episode_steps, alpha))
+    )
+    env.initial_spacing = _lerp(
+        max(0.45, config.environment.initial_spacing * 0.8),
+        config.environment.initial_spacing,
+        alpha,
+    )
+
+    return {
+        "curriculum_alpha": float(alpha),
+        "curriculum_waypoint_radius": float(env.waypoint_radius),
+        "curriculum_max_episode_steps": float(env.max_episode_steps),
+    }
+
+
+def apply_training_curriculum(
+    env: WaypointEnvironment,
+    config: Config,
+    episode_idx: int,
+    total_episodes: int,
+) -> Dict[str, float]:
+    """Ease the waypoint task early in training while rehearsing easier settings throughout."""
+    if not config.training.curriculum:
+        return {
+            "curriculum_alpha": 1.0,
+            "curriculum_target_alpha": 1.0,
+            "curriculum_waypoint_radius": float(env.waypoint_radius),
+            "curriculum_max_episode_steps": float(env.max_episode_steps),
+        }
+
+    alpha, target_alpha = _curriculum_alpha_for_episode(total_episodes=total_episodes, episode_idx=episode_idx)
+    state = set_environment_difficulty(env=env, config=config, alpha=alpha)
+    state["curriculum_target_alpha"] = float(target_alpha)
+    return state
 
 
 def set_global_seeds(seed: int) -> None:
@@ -112,6 +209,20 @@ def create_agent(config: Config, env: WaypointEnvironment, override_type: Option
         )
         config.agent.action_dim = env.action_dim
 
+    requested_device = config.agent.device
+    resolved_device = resolve_torch_device(requested_device)
+    diagnostic_message = diagnose_torch_device_resolution(requested_device)
+    if requested_device != resolved_device:
+        print(f"[INFO] Requested agent device '{requested_device}' resolved to '{resolved_device}'")
+        config.agent.device = resolved_device
+        if diagnostic_message:
+            print(f"[INFO] {diagnostic_message}")
+    elif requested_device == "auto":
+        print(f"[INFO] Using torch device '{resolved_device}'")
+        config.agent.device = resolved_device
+        if diagnostic_message:
+            print(f"[INFO] {diagnostic_message}")
+
     agent_type = (override_type or config.agent.type).lower()
     if agent_type == "heuristic":
         return HeuristicAgent(
@@ -144,6 +255,92 @@ def create_agent(config: Config, env: WaypointEnvironment, override_type: Option
         action_std_init=config.agent.action_std_init,
         device=config.agent.device,
     )
+
+
+def collect_heuristic_demonstrations(
+    config: Config,
+    env: WaypointEnvironment,
+    num_episodes: int,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Collect heuristic state-action pairs across a range of task difficulties."""
+    heuristic_agent = create_agent(config, env, override_type="heuristic")
+    observations: List[np.ndarray] = []
+    actions: List[np.ndarray] = []
+    difficulty_cycle = [1.0]
+    if config.training.curriculum:
+        difficulty_cycle = [1.0, 0.85, 0.7, 1.0, 0.55]
+
+    try:
+        for episode_idx in range(num_episodes):
+            alpha = difficulty_cycle[episode_idx % len(difficulty_cycle)]
+            if config.training.curriculum:
+                set_environment_difficulty(env=env, config=config, alpha=alpha)
+            obs, _ = env.reset(seed=config.environment.seed + 50_000 + episode_idx)
+            terminated = False
+            truncated = False
+
+            while not (terminated or truncated):
+                action = heuristic_agent.select_action(obs)
+                observations.append(np.asarray(obs, dtype=np.float32).copy())
+                actions.append(np.asarray(action, dtype=np.float32).copy())
+                obs, _, terminated, truncated, _ = env.step(action)
+    finally:
+        env._remove_debug_markers()
+
+    return np.asarray(observations, dtype=np.float32), np.asarray(actions, dtype=np.float32)
+
+
+def warmstart_agent_from_heuristic(
+    agent,
+    env: WaypointEnvironment,
+    config: Config,
+) -> Dict[str, float]:
+    """Imitate the heuristic controller before PPO fine-tuning."""
+    if not config.training.heuristic_warmstart or not isinstance(agent, MAPPOAgent):
+        return {}
+
+    observations, target_actions = collect_heuristic_demonstrations(
+        config=config,
+        env=env,
+        num_episodes=config.training.heuristic_warmstart_episodes,
+    )
+    if observations.size == 0 or target_actions.size == 0:
+        return {}
+
+    observation_tensor = torch.as_tensor(observations, dtype=torch.float32, device=agent.device)
+    action_tensor = torch.as_tensor(target_actions, dtype=torch.float32, device=agent.device)
+    dataset_size = observation_tensor.shape[0]
+    batch_size = min(256, dataset_size)
+    total_loss = 0.0
+    num_updates = 0
+
+    agent.actor.train()
+    for _ in range(config.training.heuristic_warmstart_epochs):
+        permutation = torch.randperm(dataset_size, device=agent.device)
+        for start in range(0, dataset_size, batch_size):
+            batch_indices = permutation[start : start + batch_size]
+            batch_obs = observation_tensor[batch_indices]
+            batch_actions = action_tensor[batch_indices]
+
+            target_pre_tanh = torch.atanh(batch_actions.clamp(-0.995, 0.995))
+            predicted_means, _ = agent.actor(batch_obs)
+            predicted_actions = torch.tanh(predicted_means)
+            loss = F.mse_loss(predicted_means, target_pre_tanh) + 0.1 * F.mse_loss(predicted_actions, batch_actions)
+
+            agent.actor_optimizer.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(agent.actor.parameters(), agent.max_grad_norm)
+            agent.actor_optimizer.step()
+
+            total_loss += float(loss.item())
+            num_updates += 1
+
+    avg_loss = total_loss / max(1, num_updates)
+    return {
+        "warmstart_loss": float(avg_loss),
+        "warmstart_samples": float(dataset_size),
+        "warmstart_updates": float(num_updates),
+    }
 
 
 def save_trajectory(path: str | Path, trajectory_data: Dict[str, np.ndarray]) -> Path:
@@ -385,11 +582,21 @@ def train_agent(
     save_config(config, layout["train"] / "config.yaml")
     save_json(layout["train"] / "config.json", config.to_dict())
 
+    warmstart_metrics = warmstart_agent_from_heuristic(agent=agent, env=env, config=config)
+    if warmstart_metrics:
+        print(
+            f"warmstart_samples={int(warmstart_metrics['warmstart_samples'])} "
+            f"warmstart_updates={int(warmstart_metrics['warmstart_updates'])} "
+            f"warmstart_loss={warmstart_metrics['warmstart_loss']:.6f}"
+        )
+
     train_records: List[Dict[str, float]] = []
     best_train_score = (-1.0, -1.0, -float("inf"))
-    best_eval_score = (-1.0, -1.0)
+    best_eval_score = (-1.0, -1.0, -float("inf"))
+    best_eval_metadata: Optional[Dict[str, float | int]] = None
     best_model_path = layout["checkpoints"] / "best_model.pth"
     latest_model_path = layout["checkpoints"] / "latest.pth"
+    best_model_metadata_path = layout["checkpoints"] / "best_model_metadata.json"
     train_example_saved = False
 
     total_episodes = config.training.num_episodes if num_episodes is None else int(num_episodes)
@@ -397,6 +604,7 @@ def train_agent(
 
     try:
         for episode_idx in range(total_episodes):
+            curriculum_state = apply_training_curriculum(env, config, episode_idx, total_episodes)
             metrics, trajectory = run_episode(
                 env=env,
                 agent=agent,
@@ -417,11 +625,18 @@ def train_agent(
                 "num_waypoint_visits": metrics["num_waypoint_visits"],
                 "avg_path_length": metrics["avg_path_length"],
                 "min_inter_agent_distance": metrics["avg_min_inter_agent_distance"],
+                "reward_waypoint": metrics["reward_waypoint"],
+                "reward_progress": metrics["reward_progress"],
+                "reward_collision": metrics["reward_collision"],
+                "reward_effort": metrics["reward_effort"],
+                "reward_time": metrics["reward_time"],
                 "actor_loss": update_metrics.get("actor_loss", 0.0),
                 "critic_loss": update_metrics.get("critic_loss", 0.0),
                 "entropy": update_metrics.get("entropy", 0.0),
                 "approx_kl": update_metrics.get("approx_kl", 0.0),
+                "num_updates": update_metrics.get("num_updates", 0.0),
                 "wall_clock_time": elapsed,
+                **curriculum_state,
             }
             train_records.append(record)
             agent.log_episode_reward(metrics["episode_return"])
@@ -453,20 +668,31 @@ def train_agent(
                 )
                 record["eval_success_rate"] = eval_summary.get("success_rate", 0.0)
                 record["eval_completion_rate"] = eval_summary.get("avg_completion_rate", 0.0)
+                record["eval_avg_episode_return"] = eval_summary.get("avg_episode_return", 0.0)
                 score = (
                     eval_summary.get("success_rate", 0.0),
                     eval_summary.get("avg_completion_rate", 0.0),
+                    eval_summary.get("avg_episode_return", 0.0),
                 )
-                if score >= best_eval_score:
+                if score > best_eval_score:
                     best_eval_score = score
+                    best_eval_metadata = {
+                        "episode": int(episode_idx + 1),
+                        "success_rate": float(score[0]),
+                        "avg_completion_rate": float(score[1]),
+                        "avg_episode_return": float(score[2]),
+                    }
                     agent.save(str(best_model_path))
+                    save_json(best_model_metadata_path, best_eval_metadata)
 
             print(
                 f"episode={episode_idx + 1:04d} "
                 f"return={record['episode_return']:8.3f} "
                 f"success={record['success']} "
                 f"completion={record['completion_rate']:.2f} "
+                f"visits={record['num_waypoint_visits']:2d} "
                 f"collisions={record['collision_count']:3d} "
+                f"updates={int(record['num_updates']):2d} "
                 f"actor_loss={record['actor_loss']:+.4f} "
                 f"critic_loss={record['critic_loss']:+.4f}"
             )
@@ -508,6 +734,15 @@ def train_agent(
     if not best_model_path.exists() and latest_model_path.exists():
         latest_model_path.replace(best_model_path)
         agent.save(str(latest_model_path))
+        if train_records:
+            last_record = train_records[-1]
+            best_eval_metadata = {
+                "episode": int(last_record["episode"]),
+                "success_rate": float(last_record.get("eval_success_rate", 0.0)),
+                "avg_completion_rate": float(last_record.get("eval_completion_rate", 0.0)),
+                "avg_episode_return": float(last_record.get("eval_avg_episode_return", 0.0)),
+            }
+            save_json(best_model_metadata_path, best_eval_metadata)
 
     summary = {
         "num_episodes": int(len(train_records)),
@@ -520,6 +755,8 @@ def train_agent(
         "latest_model_path": str(latest_model_path),
         "wall_clock_time": float(time.time() - start_time),
     }
+    if best_eval_metadata is not None:
+        summary["best_checkpoint"] = best_eval_metadata
     save_json(layout["train"] / "summary.json", summary)
 
     evaluation_summary = evaluate_agent(

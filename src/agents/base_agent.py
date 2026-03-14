@@ -127,7 +127,7 @@ class RandomAgent(BaseAgent):
             return np.random.uniform(
                 self.action_space_low, 
                 self.action_space_high, 
-                self.action_dim
+                (1, self.action_dim)
             )
         else:
             return np.random.uniform(
@@ -162,7 +162,12 @@ class HeuristicAgent(BaseAgent):
     def select_action(self, observation: np.ndarray) -> np.ndarray:
         """Select action using simple PD controller."""
         if self.num_agents == 1:
-            return self._compute_action(observation)
+            obs = np.asarray(observation, dtype=np.float32)
+            if obs.ndim == 2:
+                if obs.shape[0] != 1:
+                    raise ValueError(f"Expected a single-agent observation, got shape {obs.shape}")
+                obs = obs[0]
+            return self._compute_action(obs)[None, :]
         else:
             actions = []
             for i in range(self.num_agents):

@@ -18,7 +18,7 @@ if requirements_file.exists():
 
 setup(
     name="uav-simulation-framework",
-    version="1.0.1",
+    version="2.1.1",
     author="UAV Simulation Framework Team",
     author_email="team@uav-sim.com",
     description="A modular framework for multi-agent UAV simulation and training",

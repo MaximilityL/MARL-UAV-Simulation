@@ -42,9 +42,9 @@ class RewardWeights:
     """Reward coefficients for waypoint navigation."""
 
     waypoint: float = 10.0
-    progress: float = 1.0
+    progress: float = 5.0
     collision: float = -50.0
-    effort: float = -0.1
+    effort: float = -0.02
     time: float = -0.01
 
 
@@ -245,37 +245,55 @@ class WaypointEnvironment(BaseEnvironment):
     def _sample_waypoints(self) -> np.ndarray:
         """Sample waypoint coordinates with separation constraints."""
         x_bounds, y_bounds, z_bounds = self.workspace_bounds
-        min_separation = max(self.waypoint_radius * 1.5, 0.35)
-        minimum_start_distance = max(self.waypoint_radius * 2.0, 0.45)
         waypoints: List[np.ndarray] = []
+
+        target_min_separation = max(self.waypoint_radius * 1.5, 0.35)
+        target_minimum_start_distance = max(self.waypoint_radius + 0.45, 0.75)
+        relaxation_schedule = (1.0, 0.85, 0.7, 0.55, 0.4, 0.25, 0.1)
+
+        def _sample_candidate() -> np.ndarray:
+            return np.array(
+                [
+                    self.rng.uniform(x_bounds[0] + 0.2, x_bounds[1] - 0.2),
+                    self.rng.uniform(y_bounds[0] + 0.2, y_bounds[1] - 0.2),
+                    self.rng.uniform(max(z_bounds[0] + 0.2, 0.75), z_bounds[1] - 0.1),
+                ],
+                dtype=np.float32,
+            )
 
         for _ in range(self.num_waypoints):
             candidate = None
-            for _attempt in range(500):
-                proposed = np.array(
-                    [
-                        self.rng.uniform(x_bounds[0] + 0.2, x_bounds[1] - 0.2),
-                        self.rng.uniform(y_bounds[0] + 0.2, y_bounds[1] - 0.2),
-                        self.rng.uniform(max(z_bounds[0] + 0.2, 0.75), z_bounds[1] - 0.1),
-                    ],
-                    dtype=np.float32,
-                )
-                if any(np.linalg.norm(proposed - existing) < min_separation for existing in waypoints):
-                    continue
-                if np.min(np.linalg.norm(self.initial_positions - proposed, axis=1)) < minimum_start_distance:
-                    continue
-                candidate = proposed
-                break
+            for relaxation in relaxation_schedule:
+                min_separation = relaxation * target_min_separation
+                minimum_start_distance = relaxation * target_minimum_start_distance
+                for _attempt in range(250):
+                    proposed = _sample_candidate()
+                    if any(np.linalg.norm(proposed - existing) < min_separation for existing in waypoints):
+                        continue
+                    if np.min(np.linalg.norm(self.initial_positions - proposed, axis=1)) < minimum_start_distance:
+                        continue
+                    candidate = proposed
+                    break
+                if candidate is not None:
+                    break
 
             if candidate is None:
-                candidate = np.array(
-                    [
-                        self.rng.uniform(x_bounds[0] + 0.2, x_bounds[1] - 0.2),
-                        self.rng.uniform(y_bounds[0] + 0.2, y_bounds[1] - 0.2),
-                        self.rng.uniform(max(z_bounds[0] + 0.2, 0.75), z_bounds[1] - 0.1),
-                    ],
-                    dtype=np.float32,
-                )
+                # If the exact constraints are infeasible, keep the waypoint that
+                # maximizes clearance instead of silently dropping all spacing rules.
+                best_candidate = None
+                best_score = -np.inf
+                for _attempt in range(250):
+                    proposed = _sample_candidate()
+                    start_clearance = float(np.min(np.linalg.norm(self.initial_positions - proposed, axis=1)))
+                    waypoint_clearance = min(
+                        (float(np.linalg.norm(proposed - existing)) for existing in waypoints),
+                        default=float("inf"),
+                    )
+                    score = start_clearance + waypoint_clearance
+                    if score > best_score:
+                        best_score = score
+                        best_candidate = proposed
+                candidate = best_candidate if best_candidate is not None else _sample_candidate()
             waypoints.append(candidate)
 
         return np.asarray(waypoints, dtype=np.float32)
@@ -427,13 +445,13 @@ class WaypointEnvironment(BaseEnvironment):
     def _compute_reward(
         self,
         actions: np.ndarray,
-        positions: np.ndarray,
+        distances_to_target: np.ndarray,
         collision_pairs: List[Tuple[int, int, float]],
         waypoint_bonus: np.ndarray,
     ) -> Tuple[np.ndarray, Dict[str, np.ndarray]]:
         """Compute agent-level reward terms and the cooperative team reward."""
-        distances = self._compute_distance_to_targets(positions)
-        progress_reward = self.reward_weights.progress / (1.0 + distances)
+        distance_delta = np.clip(self.prev_distances - distances_to_target, -1.0, 1.0)
+        progress_reward = self.reward_weights.progress * distance_delta
         effort_penalty = self.reward_weights.effort * np.linalg.norm(actions, axis=1)
         time_penalty = np.full(self.num_agents, self.reward_weights.time, dtype=np.float32)
         collision_penalty = np.zeros(self.num_agents, dtype=np.float32)
@@ -608,10 +626,11 @@ class WaypointEnvironment(BaseEnvironment):
         kinematics = self._get_base_kinematics()
         positions = kinematics[:, 0:3]
         collision_pairs, min_inter_agent_distance = self._compute_collision_pairs(positions)
+        distances_to_target = self._compute_distance_to_targets(positions)
         waypoint_bonus = self._update_waypoint_progress(positions)
         agent_rewards, reward_components = self._compute_reward(
             clipped_action,
-            positions,
+            distances_to_target,
             collision_pairs,
             waypoint_bonus,
         )

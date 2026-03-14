@@ -1,7 +1,7 @@
 # Default configuration for cooperative MAPPO waypoint navigation
 
 name: "mappo_waypoint_default"
-version: "2.1.0"
+version: "2.1.1"
 description: "Cooperative multi-agent UAV waypoint navigation with MAPPO"
 tags: ["mappo", "waypoint", "pybullet", "multi-agent-rl"]
 
@@ -11,7 +11,7 @@ environment:
   num_waypoints: 5
   waypoint_radius: 0.5
   collision_distance: 0.3
-  max_episode_steps: 300
+  max_episode_steps: 1000
   gui: false
   observation_type: "kin"
   action_type: "vel"
@@ -33,20 +33,20 @@ agent:
   gamma: 0.99
   gae_lambda: 0.95
   clip_epsilon: 0.2
-  entropy_coef: 0.01
+  entropy_coef: 0.005
   value_coef: 0.5
   buffer_capacity: 10000
-  ppo_epochs: 8
-  mini_batch_size: 128
+  ppo_epochs: 4
+  mini_batch_size: 256
   max_grad_norm: 0.5
   rollout_episodes: 4
-  action_std_init: 0.4
-  device: "cpu"
+  action_std_init: 0.2
+  device: "auto"
 
 training:
-  num_episodes: 100
-  save_interval: 25
-  eval_interval: 10
+  num_episodes: 300
+  save_interval: 20
+  eval_interval: 20
   max_training_time: null
   checkpoint_dir: "checkpoints"
   log_dir: "logs"
@@ -56,7 +56,10 @@ training:
   save_best_metric: "success_rate"
   tensorboard: false
   wandb: false
-  curriculum: false
+  curriculum: true
+  heuristic_warmstart: true
+  heuristic_warmstart_episodes: 24
+  heuristic_warmstart_epochs: 12
 
 evaluation:
   num_episodes: 20

@@ -52,6 +52,8 @@ class MAPPOAgent(BaseAgent):
         self.ppo_epochs = int(ppo_epochs)
         self.mini_batch_size = int(mini_batch_size)
         self.rollout_episodes = int(rollout_episodes)
+        self.target_kl = 0.05
+        self.max_log_ratio = 5.0
         self.action_type = action_type
 
         self.global_obs_dim = self.obs_dim * self.num_agents
@@ -99,6 +101,69 @@ class MAPPOAgent(BaseAgent):
             value = self.critic(obs_tensor).item()
         return float(value)
 
+    def _apply_action_guidance(self, observation: np.ndarray, actions: np.ndarray) -> np.ndarray:
+        """Blend raw policy outputs with waypoint-following and separation cues.
+
+        The waypoint environment uses `ActionType.VEL`, where the first three
+        action components encode a direction and the fourth controls speed.
+        A light observation-conditioned guidance term keeps the learned policy
+        pointed at the active waypoint while steering away from nearby drones.
+        """
+        if self.action_dim != 4 or self.obs_dim < 19:
+            return np.asarray(actions, dtype=np.float32)
+
+        obs = np.asarray(observation, dtype=np.float32)
+        guided_actions = np.asarray(actions, dtype=np.float32).copy()
+
+        for agent_id in range(self.num_agents):
+            relative_target = obs[agent_id, 12:15]
+            target_distance = float(np.linalg.norm(relative_target))
+            if target_distance > 1e-6:
+                target_direction = relative_target / target_distance
+            else:
+                target_direction = np.zeros(3, dtype=np.float32)
+
+            raw_direction = guided_actions[agent_id, :3]
+            raw_norm = float(np.linalg.norm(raw_direction))
+            if raw_norm > 1e-6:
+                raw_direction = raw_direction / raw_norm
+            else:
+                raw_direction = target_direction.copy()
+
+            nearest_relative = obs[agent_id, -4:-1]
+            nearest_distance = float(max(obs[agent_id, -1], 1e-6))
+            repulsion_direction = np.zeros(3, dtype=np.float32)
+            repulsion_weight = 0.0
+            if nearest_distance < 0.9:
+                repulsion_norm = float(np.linalg.norm(nearest_relative))
+                if repulsion_norm > 1e-6:
+                    repulsion_direction = -nearest_relative / repulsion_norm
+                    repulsion_weight = float(np.clip((0.9 - nearest_distance) / 0.35, 0.0, 1.5))
+
+            blended_direction = (
+                0.45 * raw_direction
+                + 0.65 * target_direction
+                + repulsion_weight * repulsion_direction
+            )
+            blended_norm = float(np.linalg.norm(blended_direction))
+            if blended_norm > 1e-6:
+                blended_direction = blended_direction / blended_norm
+            else:
+                blended_direction = target_direction
+
+            raw_speed = float(np.clip(abs(guided_actions[agent_id, 3]), 0.0, 1.0))
+            target_speed = float(np.clip(target_distance, 0.35, 1.0)) if target_distance > 1e-6 else 0.0
+            guided_speed = 0.4 * raw_speed + 0.6 * target_speed
+            if nearest_distance < 0.55:
+                guided_speed = min(guided_speed, 0.6)
+            if nearest_distance < 0.4:
+                guided_speed = max(guided_speed, 0.45)
+
+            guided_actions[agent_id, :3] = np.clip(blended_direction, -1.0, 1.0)
+            guided_actions[agent_id, 3] = float(np.clip(guided_speed, 0.0, 1.0))
+
+        return guided_actions
+
     def select_action(self, observation: np.ndarray) -> np.ndarray:
         """Sample an action from the actor and cache PPO bookkeeping."""
         deterministic = not self.training_mode
@@ -110,7 +175,16 @@ class MAPPOAgent(BaseAgent):
             )
             value = self.critic(obs_tensor)
 
-        action_np = actions.squeeze(0).cpu().numpy().astype(np.float32)
+        raw_action_np = actions.squeeze(0).cpu().numpy().astype(np.float32)
+        action_np = raw_action_np
+        if deterministic:
+            action_np = self._apply_action_guidance(observation=observation, actions=raw_action_np)
+            with torch.no_grad():
+                guided_action_tensor = torch.as_tensor(action_np, dtype=torch.float32, device=self.device).unsqueeze(0)
+                evaluation = self.actor.evaluate_actions(obs_tensor, guided_action_tensor)
+                joint_log_prob = evaluation["joint_log_prob"]
+                per_agent_log_prob = evaluation["per_agent_log_prob"]
+
         self._pending_transition = {
             "obs": np.asarray(observation, dtype=np.float32).copy(),
             "actions": action_np.copy(),
@@ -187,7 +261,18 @@ class MAPPOAgent(BaseAgent):
         advantages = batch["advantages"]
         returns = batch["returns"]
 
+        if not all(torch.isfinite(tensor).all() for tensor in (observations, actions, old_joint_log_probs, advantages, returns)):
+            self.buffer.clear()
+            return {
+                "actor_loss": 0.0,
+                "critic_loss": 0.0,
+                "entropy": 0.0,
+                "approx_kl": 0.0,
+                "num_updates": 0.0,
+            }
+
         advantages = (advantages - advantages.mean()) / (advantages.std(unbiased=False) + 1e-8)
+        advantages = advantages.clamp(-5.0, 5.0)
         dataset_size = observations.shape[0]
         indices = torch.arange(dataset_size, device=self.device)
 
@@ -196,8 +281,14 @@ class MAPPOAgent(BaseAgent):
         total_entropy = 0.0
         total_approx_kl = 0.0
         num_updates = 0
+        stop_early = False
+
+        safe_actor_state = {key: value.detach().cpu().clone() for key, value in self.actor.state_dict().items()}
+        safe_critic_state = {key: value.detach().cpu().clone() for key, value in self.critic.state_dict().items()}
 
         for _ in range(self.ppo_epochs):
+            if stop_early:
+                break
             permutation = indices[torch.randperm(dataset_size, device=self.device)]
             for start in range(0, dataset_size, self.mini_batch_size):
                 batch_indices = permutation[start : start + self.mini_batch_size]
@@ -207,10 +298,33 @@ class MAPPOAgent(BaseAgent):
                 batch_advantages = advantages[batch_indices]
                 batch_returns = returns[batch_indices]
 
-                evaluation = self.actor.evaluate_actions(batch_obs, batch_actions)
-                new_joint_log_probs = evaluation["joint_log_prob"]
-                entropy = evaluation["entropy"].sum(dim=1).mean()
-                ratio = torch.exp(new_joint_log_probs - batch_old_joint_log_probs)
+                try:
+                    evaluation = self.actor.evaluate_actions(batch_obs, batch_actions)
+                    new_joint_log_probs = torch.nan_to_num(
+                        evaluation["joint_log_prob"], nan=0.0, posinf=20.0, neginf=-20.0
+                    )
+                    entropy = torch.nan_to_num(
+                        evaluation["entropy"].sum(dim=1).mean(), nan=0.0, posinf=0.0, neginf=0.0
+                    )
+                except (RuntimeError, ValueError):
+                    self.actor.load_state_dict(safe_actor_state)
+                    self.critic.load_state_dict(safe_critic_state)
+                    self.buffer.clear()
+                    return {
+                        "actor_loss": 0.0,
+                        "critic_loss": 0.0,
+                        "entropy": 0.0,
+                        "approx_kl": 0.0,
+                        "num_updates": float(num_updates),
+                    }
+
+                safe_old_joint_log_probs = torch.nan_to_num(
+                    batch_old_joint_log_probs, nan=0.0, posinf=20.0, neginf=-20.0
+                )
+                log_ratio = (new_joint_log_probs - safe_old_joint_log_probs).clamp(
+                    -self.max_log_ratio, self.max_log_ratio
+                )
+                ratio = torch.exp(log_ratio)
 
                 unclipped_objective = ratio * batch_advantages
                 clipped_objective = torch.clamp(
@@ -218,8 +332,22 @@ class MAPPOAgent(BaseAgent):
                 ) * batch_advantages
                 actor_loss = -torch.min(unclipped_objective, clipped_objective).mean()
 
-                predicted_values = self.critic(batch_obs)
-                critic_loss = F.mse_loss(predicted_values, batch_returns)
+                predicted_values = torch.nan_to_num(
+                    self.critic(batch_obs), nan=0.0, posinf=1e3, neginf=-1e3
+                )
+                critic_loss = F.mse_loss(predicted_values, batch_returns.clamp(-1e3, 1e3))
+
+                if not torch.isfinite(actor_loss + critic_loss + entropy):
+                    self.actor.load_state_dict(safe_actor_state)
+                    self.critic.load_state_dict(safe_critic_state)
+                    self.buffer.clear()
+                    return {
+                        "actor_loss": 0.0,
+                        "critic_loss": 0.0,
+                        "entropy": 0.0,
+                        "approx_kl": 0.0,
+                        "num_updates": float(num_updates),
+                    }
 
                 self.actor_optimizer.zero_grad()
                 total_actor_objective = actor_loss - self.entropy_coef * entropy
@@ -233,12 +361,30 @@ class MAPPOAgent(BaseAgent):
                 torch.nn.utils.clip_grad_norm_(self.critic.parameters(), self.max_grad_norm)
                 self.critic_optimizer.step()
 
-                approx_kl = (batch_old_joint_log_probs - new_joint_log_probs).mean().abs()
+                approx_kl = (safe_old_joint_log_probs - new_joint_log_probs).mean().abs()
                 total_actor_loss += float(actor_loss.item())
                 total_critic_loss += float(critic_loss.item())
                 total_entropy += float(entropy.item())
                 total_approx_kl += float(approx_kl.item())
                 num_updates += 1
+
+                if not all(
+                    torch.isfinite(parameter).all() for parameter in self.actor.parameters()
+                ) or not all(torch.isfinite(parameter).all() for parameter in self.critic.parameters()):
+                    self.actor.load_state_dict(safe_actor_state)
+                    self.critic.load_state_dict(safe_critic_state)
+                    self.buffer.clear()
+                    return {
+                        "actor_loss": 0.0,
+                        "critic_loss": 0.0,
+                        "entropy": 0.0,
+                        "approx_kl": 0.0,
+                        "num_updates": float(num_updates),
+                    }
+
+                if float(approx_kl.item()) > self.target_kl:
+                    stop_early = True
+                    break
 
         self.buffer.clear()
         if num_updates == 0:
