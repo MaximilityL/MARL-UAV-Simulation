@@ -280,11 +280,13 @@ The default action mode is `VEL`, with 4 values per agent:
 
 The waypoint environment uses a shaped cooperative reward with the following default coefficients:
 
-- waypoint bonus: `+10.0`
-- progress reward: `+5.0 * clip(previous_distance - current_distance, -1, 1)`
-- collision penalty: `-50.0`
-- effort penalty: `-0.02 * ||action||`
-- time penalty: `-0.01`
+- waypoint bonus: `+25.0`
+- progress reward: `+8.0 * clip(previous_distance - current_distance, -1, 1)`
+- best-progress reward: `+4.0 * clip(best_distance_so_far - current_distance, 0, 0.5)`
+- collision penalty on new contact: `-15.0`
+- ongoing-collision scale: `0.05` of the new-contact penalty while the same pair remains in contact
+- effort penalty: `-0.005 * ||action||`
+- time penalty: `-0.003`
 
 The effective team reward is the sum of the per-agent shaped rewards.
 

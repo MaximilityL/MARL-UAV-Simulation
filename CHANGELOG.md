@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Added evaluation-only training plots for checkpoint reward, success rate, and completion rate
+- Added mid-training metrics/plot refresh so `results/train/metrics.csv` and the plot outputs update during a run
+- Added configurable waypoint reward shaping in `default.yaml`, including a new `best_progress` reward term and a repeated-collision scaling factor
+
+### Changed
+- Retuned the default no-helper MAPPO setup toward exploratory pure PPO, including higher exploration, longer training, and reward shaping tuned for dense progress feedback
+- Softened repeated collision punishment so prolonged contact no longer dominates the critic targets with extreme negative returns
+- Extended training logs and saved metrics with `reward_best_progress` and printed evaluation summaries at checkpoint episodes
+
+### Removed
+- Removed disposable bytecode caches, the redundant latest checkpoint artifact, and an extra demo trajectory before committing the reproducible results bundle
+
 ## [2.2.0] - 2026-03-14
 
 ### Added

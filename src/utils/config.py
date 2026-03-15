@@ -28,6 +28,17 @@ class EnvironmentConfig:
     initial_spacing: float = 0.6
     show_waypoint_markers: bool = True
     workspace_bounds: tuple = ((-2.0, 2.0), (-2.0, 2.0), (0.5, 2.0))
+    reward_weights: Dict[str, float] = field(
+        default_factory=lambda: {
+            "waypoint": 25.0,
+            "progress": 8.0,
+            "best_progress": 4.0,
+            "collision": -15.0,
+            "collision_ongoing_scale": 0.05,
+            "effort": -0.005,
+            "time": -0.003,
+        }
+    )
 
 
 @dataclass
@@ -279,6 +290,24 @@ def validate_config(config: Config) -> bool:
         raise ValueError("Simulation frequencies must be positive")
     if config.environment.pyb_freq % config.environment.ctrl_freq != 0:
         raise ValueError("pyb_freq must be divisible by ctrl_freq")
+    allowed_reward_keys = {
+        "waypoint",
+        "progress",
+        "best_progress",
+        "collision",
+        "collision_ongoing_scale",
+        "effort",
+        "time",
+    }
+    unknown_reward_keys = set(config.environment.reward_weights.keys()) - allowed_reward_keys
+    if unknown_reward_keys:
+        raise ValueError(f"Unknown reward weight keys: {sorted(unknown_reward_keys)}")
+    for key, value in config.environment.reward_weights.items():
+        if not isinstance(value, (int, float)):
+            raise ValueError(f"Reward weight '{key}' must be numeric")
+    ongoing_scale = float(config.environment.reward_weights.get("collision_ongoing_scale", 0.05))
+    if not 0.0 <= ongoing_scale <= 1.0:
+        raise ValueError("collision_ongoing_scale must be within [0, 1]")
     
     # Validate agent
     if config.agent.obs_dim <= 0:

@@ -21,6 +21,14 @@ environment:
   initial_spacing: 0.6
   show_waypoint_markers: true
   workspace_bounds: [[-2.0, 2.0], [-2.0, 2.0], [0.5, 2.0]]
+  reward_weights:
+    waypoint: 25.0
+    progress: 8.0
+    best_progress: 4.0
+    collision: -15.0
+    collision_ongoing_scale: 0.05
+    effort: -0.005
+    time: -0.003
 
 agent:
   type: "mappo"
@@ -33,30 +41,30 @@ agent:
   gamma: 0.99
   gae_lambda: 0.95
   clip_epsilon: 0.2
-  entropy_coef: 0.005
+  entropy_coef: 0.01
   value_coef: 0.5
-  buffer_capacity: 10000
+  buffer_capacity: 20000
   ppo_epochs: 4
   mini_batch_size: 256
   max_grad_norm: 0.5
   rollout_episodes: 4
-  action_std_init: 0.2
-  action_guidance_train: true
-  action_guidance_eval: true
-  action_guidance_train_strength: 0.8
-  action_guidance_eval_strength: 0.9
-  device: "cpu"
+  action_std_init: 0.4
+  action_guidance_train: false
+  action_guidance_eval: false
+  action_guidance_train_strength: 0.0
+  action_guidance_eval_strength: 0.0
+  device: "auto"
 
 training:
-  num_episodes: 200
-  save_interval: 20
-  eval_interval: 20
+  num_episodes: 1000
+  save_interval: 50
+  eval_interval: 50
   max_training_time: null
   checkpoint_dir: "checkpoints"
   log_dir: "logs"
   results_dir: "results"
-  moving_average_window: 10
-  eval_episodes: 5
+  moving_average_window: 40
+  eval_episodes: 10
   save_best_metric: "success_rate"
   tensorboard: false
   wandb: false

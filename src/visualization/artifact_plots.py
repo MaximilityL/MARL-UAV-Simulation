@@ -35,13 +35,23 @@ def plot_metric_curve(
     title: str,
     save_path: str | Path,
     color: str,
+    marker: str | None = None,
 ) -> None:
     """Save a single scalar metric curve with a moving average."""
     save_path = Path(save_path)
     save_path.parent.mkdir(parents=True, exist_ok=True)
 
     fig, ax = plt.subplots(figsize=(9, 5))
-    ax.plot(episodes, values, color=color, alpha=0.35, linewidth=1.2, label="Raw")
+    ax.plot(
+        episodes,
+        values,
+        color=color,
+        alpha=0.35,
+        linewidth=1.2,
+        label="Raw",
+        marker=marker,
+        markersize=4 if marker else None,
+    )
     ax.plot(episodes, moving_average(values, window), color=color, linewidth=2.2, label=f"Moving avg ({window})")
     ax.set_xlabel("Episode")
     ax.set_ylabel(ylabel)
@@ -79,6 +89,48 @@ def plot_training_curves(metrics_df: pd.DataFrame, output_dir: str | Path, windo
                 save_path=path,
                 color=color,
             )
+
+    eval_curve_specs = [
+        (
+            "eval_avg_episode_return",
+            "Eval Return",
+            "Evaluation Reward Curve",
+            output_dir / "eval_reward_curve.png",
+            "#264653",
+        ),
+        (
+            "eval_success_rate",
+            "Eval Success Rate",
+            "Evaluation Success Rate",
+            output_dir / "eval_success_rate.png",
+            "#2A9D8F",
+        ),
+        (
+            "eval_completion_rate",
+            "Eval Completion Rate",
+            "Evaluation Completion Rate",
+            output_dir / "eval_completion_rate.png",
+            "#E76F51",
+        ),
+    ]
+    eval_window = max(1, min(5, len(metrics_df)))
+    for column, ylabel, title, path, color in eval_curve_specs:
+        if column not in metrics_df:
+            continue
+        values = pd.to_numeric(metrics_df[column], errors="coerce")
+        valid = values.notna()
+        if not valid.any():
+            continue
+        plot_metric_curve(
+            episodes=metrics_df.loc[valid, "episode"].to_numpy(dtype=np.int32),
+            values=values.loc[valid].to_numpy(dtype=np.float32),
+            window=eval_window,
+            ylabel=ylabel,
+            title=title,
+            save_path=path,
+            color=color,
+            marker="o",
+        )
 
 
 def _collision_points(trajectory_data: Dict[str, np.ndarray]) -> np.ndarray:

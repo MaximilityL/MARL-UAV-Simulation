@@ -1,0 +1,33 @@
+{
+  "num_episodes": 1000,
+  "avg_episode_return": 21.342668810490053,
+  "best_episode_return": 234.57363458024338,
+  "success_rate": 0.0,
+  "avg_completion_rate": 0.10206666666666667,
+  "avg_collisions_per_episode": 14.788,
+  "best_model_path": "checkpoints/best_model.pth",
+  "latest_model_path": "checkpoints/latest.pth",
+  "wall_clock_time": 4818.406747579575,
+  "best_checkpoint": {
+    "episode": 950,
+    "success_rate": 0.0,
+    "avg_completion_rate": 0.15333333333333335,
+    "avg_episode_return": 71.60936300193426
+  },
+  "evaluation": {
+    "num_episodes": 20,
+    "success_rate": 0.0,
+    "collision_episode_rate": 0.15,
+    "avg_collisions_per_episode": 49.35,
+    "avg_episode_return": 19.317818071722286,
+    "std_episode_return": 289.70189874484663,
+    "avg_completion_rate": 0.17,
+    "avg_episode_length": 1330.45,
+    "avg_waypoint_visits": 2.55,
+    "avg_path_length_per_agent": 3.9585285067558287,
+    "avg_min_inter_agent_distance": 0.4938605509698391,
+    "best_completion_rate": 0.26666666666666666,
+    "best_episode_return": 171.92741665267386,
+    "best_trajectory_path": "results/trajectories/eval_best_episode.npz"
+  }
+}

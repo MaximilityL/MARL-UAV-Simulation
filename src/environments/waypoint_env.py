@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import gymnasium as gym
 import numpy as np
@@ -41,11 +41,13 @@ def _as_observation_type(value: ObservationType | str) -> ObservationType:
 class RewardWeights:
     """Reward coefficients for waypoint navigation."""
 
-    waypoint: float = 10.0
-    progress: float = 5.0
-    collision: float = -50.0
-    effort: float = -0.02
-    time: float = -0.01
+    waypoint: float = 25.0
+    progress: float = 8.0
+    best_progress: float = 4.0
+    collision: float = -15.0
+    collision_ongoing_scale: float = 0.05
+    effort: float = -0.005
+    time: float = -0.003
 
 
 class WaypointEnvironment(BaseEnvironment):
@@ -130,11 +132,15 @@ class WaypointEnvironment(BaseEnvironment):
         self.waypoints_visited = np.zeros((self.num_agents, self.num_waypoints), dtype=bool)
         self.agent_completed = np.zeros(self.num_agents, dtype=bool)
         self.prev_distances = np.zeros(self.num_agents, dtype=np.float32)
+        self.best_distances_to_target = np.zeros(self.num_agents, dtype=np.float32)
+        self.best_distance_waypoint_idx = np.zeros(self.num_agents, dtype=np.int64)
         self.cumulative_collisions = 0
+        self.active_collision_pairs: Set[Tuple[int, int]] = set()
         self.episode_team_reward = 0.0
         self.episode_reward_components_total = {
             "waypoint": 0.0,
             "progress": 0.0,
+            "best_progress": 0.0,
             "collision": 0.0,
             "effort": 0.0,
             "time": 0.0,
@@ -189,11 +195,15 @@ class WaypointEnvironment(BaseEnvironment):
         self.waypoints_visited = np.zeros((self.num_agents, self.num_waypoints), dtype=bool)
         self.agent_completed = np.zeros(self.num_agents, dtype=bool)
         self.prev_distances = np.zeros(self.num_agents, dtype=np.float32)
+        self.best_distances_to_target = np.zeros(self.num_agents, dtype=np.float32)
+        self.best_distance_waypoint_idx = np.zeros(self.num_agents, dtype=np.int64)
         self.cumulative_collisions = 0
+        self.active_collision_pairs = set()
         self.episode_team_reward = 0.0
         self.episode_reward_components_total = {
             "waypoint": 0.0,
             "progress": 0.0,
+            "best_progress": 0.0,
             "collision": 0.0,
             "effort": 0.0,
             "time": 0.0,
@@ -442,6 +452,48 @@ class WaypointEnvironment(BaseEnvironment):
 
         return waypoint_bonus
 
+    def _compute_best_progress_reward(self, distances_to_target: np.ndarray) -> np.ndarray:
+        """Reward reaching a new best distance to the current waypoint."""
+        best_progress_reward = np.zeros(self.num_agents, dtype=np.float32)
+
+        for agent_id in range(self.num_agents):
+            if self.agent_completed[agent_id]:
+                continue
+
+            target_idx = int(self.current_waypoint_idx[agent_id])
+            if self.best_distance_waypoint_idx[agent_id] != target_idx:
+                self.best_distance_waypoint_idx[agent_id] = target_idx
+                self.best_distances_to_target[agent_id] = float(distances_to_target[agent_id])
+                continue
+
+            improvement = float(self.best_distances_to_target[agent_id] - distances_to_target[agent_id])
+            if improvement <= 1e-6:
+                continue
+
+            best_progress_reward[agent_id] = self.reward_weights.best_progress * min(improvement, 0.5)
+            self.best_distances_to_target[agent_id] = float(distances_to_target[agent_id])
+
+        return best_progress_reward
+
+    def _sync_best_distance_trackers(self, distances_to_target: np.ndarray) -> None:
+        """Align best-distance trackers with the currently active waypoint for each agent."""
+        for agent_id in range(self.num_agents):
+            target_idx = int(self.current_waypoint_idx[agent_id])
+            if self.agent_completed[agent_id]:
+                self.best_distance_waypoint_idx[agent_id] = target_idx
+                self.best_distances_to_target[agent_id] = 0.0
+                continue
+
+            if self.best_distance_waypoint_idx[agent_id] != target_idx:
+                self.best_distance_waypoint_idx[agent_id] = target_idx
+                self.best_distances_to_target[agent_id] = float(distances_to_target[agent_id])
+                continue
+
+            self.best_distances_to_target[agent_id] = min(
+                float(self.best_distances_to_target[agent_id]),
+                float(distances_to_target[agent_id]),
+            )
+
     def _compute_reward(
         self,
         actions: np.ndarray,
@@ -452,13 +504,21 @@ class WaypointEnvironment(BaseEnvironment):
         """Compute agent-level reward terms and the cooperative team reward."""
         distance_delta = np.clip(self.prev_distances - distances_to_target, -1.0, 1.0)
         progress_reward = self.reward_weights.progress * distance_delta
+        best_progress_reward = self._compute_best_progress_reward(distances_to_target)
         effort_penalty = self.reward_weights.effort * np.linalg.norm(actions, axis=1)
         time_penalty = np.full(self.num_agents, self.reward_weights.time, dtype=np.float32)
         collision_penalty = np.zeros(self.num_agents, dtype=np.float32)
+        current_collision_pairs: Set[Tuple[int, int]] = set()
 
         for agent_i, agent_j, distance in collision_pairs:
-            collision_penalty[agent_i] += self.reward_weights.collision
-            collision_penalty[agent_j] += self.reward_weights.collision
+            pair_key = (int(agent_i), int(agent_j))
+            current_collision_pairs.add(pair_key)
+            collision_scale = (
+                1.0 if pair_key not in self.active_collision_pairs else self.reward_weights.collision_ongoing_scale
+            )
+            collision_value = self.reward_weights.collision * collision_scale
+            collision_penalty[agent_i] += collision_value
+            collision_penalty[agent_j] += collision_value
             self.collision_events.append(
                 {
                     "step": float(self.current_step),
@@ -468,9 +528,11 @@ class WaypointEnvironment(BaseEnvironment):
                 }
             )
 
+        self.active_collision_pairs = current_collision_pairs
         reward_components = {
             "waypoint": waypoint_bonus.astype(np.float32),
             "progress": progress_reward.astype(np.float32),
+            "best_progress": best_progress_reward.astype(np.float32),
             "collision": collision_penalty.astype(np.float32),
             "effort": effort_penalty.astype(np.float32),
             "time": time_penalty.astype(np.float32),
@@ -582,6 +644,8 @@ class WaypointEnvironment(BaseEnvironment):
         kinematics = self._get_base_kinematics()
         positions = kinematics[:, 0:3]
         self.prev_distances = self._compute_distance_to_targets(positions)
+        self.best_distances_to_target = self.prev_distances.copy()
+        self.best_distance_waypoint_idx = self.current_waypoint_idx.copy()
         self.position_history.append(positions.astype(np.float32).copy())
         self.current_waypoint_history.append(self.current_waypoint_idx.astype(np.int64).copy())
         self.completion_history.append(self._completion_rate())
@@ -594,7 +658,14 @@ class WaypointEnvironment(BaseEnvironment):
             "team_reward": 0.0,
             "agent_rewards": np.zeros(self.num_agents, dtype=np.float32).tolist(),
             "reward_components": [
-                {"waypoint": 0.0, "progress": 0.0, "collision": 0.0, "effort": 0.0, "time": 0.0}
+                {
+                    "waypoint": 0.0,
+                    "progress": 0.0,
+                    "best_progress": 0.0,
+                    "collision": 0.0,
+                    "effort": 0.0,
+                    "time": 0.0,
+                }
                 for _ in range(self.num_agents)
             ],
             "waypoints_visited": self.waypoints_visited.astype(int).tolist(),
@@ -648,6 +719,7 @@ class WaypointEnvironment(BaseEnvironment):
 
         observations, obs_info = self._get_obs()
         self.prev_distances = self._compute_distance_to_targets(positions)
+        self._sync_best_distance_trackers(self.prev_distances)
         self._record_step_history(positions, clipped_action, team_reward, agent_rewards, reward_components)
 
         reward_components_per_agent = []
@@ -699,7 +771,7 @@ class WaypointEnvironment(BaseEnvironment):
             name: np.asarray([entry[name] for entry in self.reward_component_history], dtype=np.float32)
             if self.reward_component_history
             else np.zeros((0, self.num_agents), dtype=np.float32)
-            for name in ("waypoint", "progress", "collision", "effort", "time")
+            for name in ("waypoint", "progress", "best_progress", "collision", "effort", "time")
         }
 
         done_flags = np.zeros(len(self.team_reward_history), dtype=np.bool_)
@@ -720,6 +792,7 @@ class WaypointEnvironment(BaseEnvironment):
             "completion_rate": completion,
             "reward_waypoint": reward_components["waypoint"],
             "reward_progress": reward_components["progress"],
+            "reward_best_progress": reward_components["best_progress"],
             "reward_collision": reward_components["collision"],
             "reward_effort": reward_components["effort"],
             "reward_time": reward_components["time"],

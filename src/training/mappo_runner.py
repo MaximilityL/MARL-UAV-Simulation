@@ -189,6 +189,7 @@ def create_environment(config: Config, gui: Optional[bool] = None, seed: Optiona
         ctrl_freq=env_cfg.ctrl_freq,
         workspace_bounds=tuple(tuple(bound) for bound in env_cfg.workspace_bounds),
         seed=actual_seed,
+        reward_weights=dict(env_cfg.reward_weights),
         initial_spacing=env_cfg.initial_spacing,
         show_waypoint_markers=env_cfg.show_waypoint_markers,
     )
@@ -399,6 +400,7 @@ def summarize_episode(
         "avg_min_inter_agent_distance": compute_min_inter_agent_distance(positions),
         "reward_waypoint": float(np.sum(trajectory_data["reward_waypoint"])),
         "reward_progress": float(np.sum(trajectory_data["reward_progress"])),
+        "reward_best_progress": float(np.sum(trajectory_data["reward_best_progress"])),
         "reward_collision": float(np.sum(trajectory_data["reward_collision"])),
         "reward_effort": float(np.sum(trajectory_data["reward_effort"])),
         "reward_time": float(np.sum(trajectory_data["reward_time"])),
@@ -494,6 +496,31 @@ def summarize_evaluation(episode_metrics: List[Dict[str, float]]) -> Dict[str, f
         "best_episode_return": float(df["episode_return"].max()),
     }
     return summary
+
+
+def write_training_progress_artifacts(
+    train_records: List[Dict[str, float]],
+    output_dir: str | Path,
+    plot_dir: str | Path,
+    window: int,
+) -> pd.DataFrame:
+    """Persist the current training metrics CSV and refresh plots during training."""
+    train_df = pd.DataFrame(train_records)
+    if not train_df.empty:
+        train_df["moving_average_return"] = (
+            train_df["episode_return"]
+            .rolling(window=window, min_periods=1)
+            .mean()
+        )
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    train_df.to_csv(output_dir / "metrics.csv", index=False)
+    plot_training_curves(
+        metrics_df=train_df,
+        output_dir=plot_dir,
+        window=window,
+    )
+    return train_df
 
 
 def evaluate_agent(
@@ -631,6 +658,7 @@ def train_agent(
                 "min_inter_agent_distance": metrics["avg_min_inter_agent_distance"],
                 "reward_waypoint": metrics["reward_waypoint"],
                 "reward_progress": metrics["reward_progress"],
+                "reward_best_progress": metrics["reward_best_progress"],
                 "reward_collision": metrics["reward_collision"],
                 "reward_effort": metrics["reward_effort"],
                 "reward_time": metrics["reward_time"],
@@ -688,6 +716,12 @@ def train_agent(
                     }
                     agent.save(str(best_model_path))
                     save_json(best_model_metadata_path, best_eval_metadata)
+                print(
+                    f"eval episode={episode_idx + 1:04d} "
+                    f"success_rate={record['eval_success_rate']:.3f} "
+                    f"completion={record['eval_completion_rate']:.3f} "
+                    f"avg_return={record['eval_avg_episode_return']:.3f}"
+                )
 
             print(
                 f"episode={episode_idx + 1:04d} "
@@ -700,20 +734,25 @@ def train_agent(
                 f"actor_loss={record['actor_loss']:+.4f} "
                 f"critic_loss={record['critic_loss']:+.4f}"
             )
+
+            if (
+                (episode_idx + 1) % config.training.save_interval == 0
+                or (episode_idx + 1) % config.training.eval_interval == 0
+                or episode_idx + 1 == total_episodes
+            ):
+                write_training_progress_artifacts(
+                    train_records=train_records,
+                    output_dir=layout["train"],
+                    plot_dir=layout["plots"],
+                    window=config.training.moving_average_window,
+                )
     finally:
         env.close()
 
-    train_df = pd.DataFrame(train_records)
-    if not train_df.empty:
-        train_df["moving_average_return"] = (
-            train_df["episode_return"]
-            .rolling(window=config.training.moving_average_window, min_periods=1)
-            .mean()
-        )
-    train_df.to_csv(layout["train"] / "metrics.csv", index=False)
-    plot_training_curves(
-        metrics_df=train_df,
-        output_dir=layout["plots"],
+    train_df = write_training_progress_artifacts(
+        train_records=train_records,
+        output_dir=layout["train"],
+        plot_dir=layout["plots"],
         window=config.training.moving_average_window,
     )
 

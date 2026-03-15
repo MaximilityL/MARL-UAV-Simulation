@@ -1,0 +1,97 @@
+agent:
+  action_dim: 4
+  action_guidance_eval: false
+  action_guidance_eval_strength: 0.0
+  action_guidance_train: false
+  action_guidance_train_strength: 0.0
+  action_std_init: 0.4
+  buffer_capacity: 20000
+  clip_epsilon: 0.2
+  device: cuda
+  entropy_coef: 0.01
+  gae_lambda: 0.95
+  gamma: 0.99
+  hidden_dim: 256
+  lr_actor: 0.0003
+  lr_critic: 0.001
+  max_grad_norm: 0.5
+  mini_batch_size: 256
+  num_layers: 3
+  obs_dim: 26
+  ppo_epochs: 4
+  rollout_episodes: 4
+  type: mappo
+  value_coef: 0.5
+description: Cooperative multi-agent UAV waypoint navigation with MAPPO
+environment:
+  action_type: vel
+  collision_distance: 0.3
+  ctrl_freq: 30
+  gui: false
+  initial_spacing: 0.6
+  max_episode_steps: 1400
+  num_agents: 3
+  num_waypoints: 5
+  observation_type: kin
+  pyb_freq: 240
+  reward_weights:
+    best_progress: 4.0
+    collision: -15.0
+    collision_ongoing_scale: 0.05
+    effort: -0.005
+    progress: 8.0
+    time: -0.003
+    waypoint: 25.0
+  seed: 7
+  show_waypoint_markers: true
+  type: waypoint
+  waypoint_radius: 0.5
+  workspace_bounds:
+  - - -2.0
+    - 2.0
+  - - -2.0
+    - 2.0
+  - - 0.5
+    - 2.0
+evaluation:
+  compare_models: false
+  compute_metrics: true
+  deterministic: true
+  num_episodes: 20
+  output_dir: results/eval
+  render: false
+  save_trajectories: true
+  save_video: false
+name: mappo_waypoint_default
+tags:
+- mappo
+- waypoint
+- pybullet
+- multi-agent-rl
+training:
+  checkpoint_dir: checkpoints
+  curriculum: false
+  eval_episodes: 10
+  eval_interval: 50
+  heuristic_warmstart: false
+  heuristic_warmstart_episodes: 24
+  heuristic_warmstart_epochs: 12
+  log_dir: logs
+  max_training_time: null
+  moving_average_window: 40
+  num_episodes: 1000
+  results_dir: results
+  save_best_metric: success_rate
+  save_interval: 50
+  tensorboard: false
+  wandb: false
+version: 2.2.0
+visualization:
+  live_visualization: false
+  plot_3d: true
+  plot_dir: results/plots
+  plot_rewards: true
+  plot_trajectories: true
+  save_plots: true
+  video_dir: results/videos
+  video_fps: 10
