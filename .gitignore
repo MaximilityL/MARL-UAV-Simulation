@@ -7,9 +7,10 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
-results/
-checkpoints/
+results*/
+checkpoints*/
 logs/
+tmp/
 tmp_stability/
 
 *.npz

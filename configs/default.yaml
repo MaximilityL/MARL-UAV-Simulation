@@ -1,7 +1,7 @@
 # Default configuration for cooperative MAPPO waypoint navigation
 
 name: "mappo_waypoint_default"
-version: "2.2.0"
+version: "2.2.1"
 description: "Cooperative multi-agent UAV waypoint navigation with MAPPO"
 tags: ["mappo", "waypoint", "pybullet", "multi-agent-rl"]
 

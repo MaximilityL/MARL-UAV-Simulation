@@ -127,7 +127,7 @@ class Config:
     
     # Metadata
     name: str = "uav_simulation"
-    version: str = "2.2.0"
+    version: str = "2.2.1"
     description: str = "UAV simulation configuration"
     tags: list = field(default_factory=list)
     
