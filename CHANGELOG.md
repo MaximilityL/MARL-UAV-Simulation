@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.2.1] - 2026-03-20
 
 ### Added
 - Added evaluation-only training plots for checkpoint reward, success rate, and completion rate
