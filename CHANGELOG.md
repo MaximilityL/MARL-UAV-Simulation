@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.2.2] - 2026-03-20
+
+### Changed
+- Bumped the project version from `2.2.1` to `2.2.2`
+- Completed a public-release sweep across repository branding and metadata
+
 ## [2.2.1] - 2026-03-20
 
 ### Added
