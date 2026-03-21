@@ -1,8 +1,55 @@
 # Multi-Agent UAV Waypoint Navigation
 
-Version: `2.2.0`
+Version: `2.2.2`
 
 This repository contains a runnable cooperative UAV waypoint-navigation project built on `gym-pybullet-drones` and PyTorch. The main workflow covers environment simulation, MAPPO training, deterministic evaluation, artifact export, and offline visualization.
+
+## Example Results
+
+The figures below show generated artifacts from the repository workflow, including training curves, evaluation summaries, trajectory plots, and linked replay videos.
+
+### Training Curves
+
+| Training Reward Curve | Success Rate |
+| --- | --- |
+| ![Training Reward Curve](docs/images/reward_curve.png) | ![Success Rate](docs/images/success_rate.png) |
+
+| Waypoint Completion Rate | Collision Rate |
+| --- | --- |
+| ![Waypoint Completion Rate](docs/images/completion_rate.png) | ![Collision Rate](docs/images/collision_rate.png) |
+
+### Evaluation Curves
+
+| Evaluation Reward Curve | Evaluation Success Rate |
+| --- | --- |
+| ![Evaluation Reward Curve](docs/images/eval_reward_curve.png) | ![Evaluation Success Rate](docs/images/eval_success_rate.png) |
+
+| Evaluation Completion Rate | Best Checkpoint Progress |
+| --- | --- |
+| ![Evaluation Completion Rate](docs/images/eval_completion_rate.png) | ![Best Checkpoint Progress](docs/images/c_best_checkpoint_progress.png) |
+
+### Trajectory Visualizations
+
+| Agent Trajectories (3D) | Agent Trajectories (XY) |
+| --- | --- |
+| ![Agent Trajectories (3D)](docs/images/trajectories_3d.png) | ![Agent Trajectories (XY)](docs/images/trajectories_xy.png) |
+
+### Cross-Run Summaries
+
+![Evaluation Progress Across Runs](docs/images/c_eval_progress_across_runs.png)
+
+### Video Replays
+
+Click the thumbnails below to open the stored replay files:
+
+| Evaluation Episode Replay | GUI Screencast |
+| --- | --- |
+| [![Evaluation Episode Replay](docs/images/trajectories_xy.png)](docs/videos/eval_episode.mp4) | [![GUI Screencast](docs/images/trajectories_3d.png)](docs/videos/gui_screencast.webm) |
+
+Direct links:
+
+- [Evaluation episode replay (MP4)](docs/videos/eval_episode.mp4)
+- [GUI screencast (WebM)](docs/videos/gui_screencast.webm)
 
 The maintained end-to-end path is:
 

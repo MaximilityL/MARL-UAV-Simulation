@@ -17,3 +17,10 @@ tmp_stability/
 *.png
 *.mp4
 *.gif
+
+!docs/
+!docs/images/
+!docs/images/*.png
+!docs/videos/
+!docs/videos/*.mp4
+!docs/videos/*.webm
