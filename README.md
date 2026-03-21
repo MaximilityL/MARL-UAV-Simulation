@@ -6,45 +6,25 @@ This repository contains a runnable cooperative UAV waypoint-navigation project 
 
 ## Example Results
 
-The figures below show generated artifacts from the repository workflow, including training curves, evaluation summaries, trajectory plots, and linked replay videos.
+The media below reflects the current tracked showcase artifacts under `docs/images` and `docs/videos`.
 
-### Training Curves
+### Current Plots
 
-| Training Reward Curve | Success Rate |
+| Waypoint Completion Rate | Evaluation Reward Curve |
 | --- | --- |
-| ![Training Reward Curve](docs/images/reward_curve.png) | ![Success Rate](docs/images/success_rate.png) |
-
-| Waypoint Completion Rate | Collision Rate |
-| --- | --- |
-| ![Waypoint Completion Rate](docs/images/completion_rate.png) | ![Collision Rate](docs/images/collision_rate.png) |
-
-### Evaluation Curves
-
-| Evaluation Reward Curve | Evaluation Success Rate |
-| --- | --- |
-| ![Evaluation Reward Curve](docs/images/eval_reward_curve.png) | ![Evaluation Success Rate](docs/images/eval_success_rate.png) |
-
-| Evaluation Completion Rate | Best Checkpoint Progress |
-| --- | --- |
-| ![Evaluation Completion Rate](docs/images/eval_completion_rate.png) | ![Best Checkpoint Progress](docs/images/c_best_checkpoint_progress.png) |
-
-### Trajectory Visualizations
+| ![Waypoint Completion Rate](docs/images/completion_rate_4.png) | ![Evaluation Reward Curve](docs/images/eval_reward_curve_4.png) |
 
 | Agent Trajectories (3D) | Agent Trajectories (XY) |
 | --- | --- |
-| ![Agent Trajectories (3D)](docs/images/trajectories_3d.png) | ![Agent Trajectories (XY)](docs/images/trajectories_xy.png) |
+| ![Agent Trajectories (3D)](docs/images/trajectories_3d_4.png) | ![Agent Trajectories (XY)](docs/images/trajectories_xy_4.png) |
 
-### Cross-Run Summaries
+### Replay GIFs
 
-![Evaluation Progress Across Runs](docs/images/c_eval_progress_across_runs.png)
-
-### Video Replays
-
-Click the thumbnails below to open the stored replay files:
+The GIF previews below are generated from the stored replay videos. Click either preview to open the source video file.
 
 | Evaluation Episode Replay | GUI Screencast |
 | --- | --- |
-| [![Evaluation Episode Replay](docs/images/trajectories_xy.png)](docs/videos/eval_episode.mp4) | [![GUI Screencast](docs/images/trajectories_3d.png)](docs/videos/gui_screencast.webm) |
+| [![Evaluation Episode Replay](docs/images/eval_episode.gif)](docs/videos/eval_episode.mp4) | [![GUI Screencast](docs/images/gui_screencast.gif)](docs/videos/gui_screencast.webm) |
 
 Direct links:
 

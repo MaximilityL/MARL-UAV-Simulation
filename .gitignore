@@ -20,6 +20,7 @@ tmp_stability/
 
 !docs/
 !docs/images/
+!docs/images/*.gif
 !docs/images/*.png
 !docs/videos/
 !docs/videos/*.mp4
